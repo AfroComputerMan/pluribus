@@ -409,3 +409,7 @@ function Detail({ run: r }: { run: Run }) {
     </>
   );
 }
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch(() => console.warn("Offline shell unavailable"));
+}

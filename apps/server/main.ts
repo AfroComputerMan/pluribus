@@ -8,30 +8,7 @@ const { PORT, FACTORY_PATH, CLIENT_ORIGIN, MODE } = process.env;
 const port = Number(PORT || 4310);
 const dir =
   homedir() + "/.local/share/pluribus/" + (FACTORY_PATH ? Bun.hash(FACTORY_PATH) : "sample");
-let web;
-if (MODE !== "server") {
-  const root = import.meta.dir + "/../web/";
-  const build = await Bun.build({
-    entrypoints: [root + "app.tsx"],
-    minify: true,
-    target: "browser",
-    define: { "process.env.NODE_ENV": '"production"' },
-  });
-  if (!build.success) throw new AggregateError(build.logs);
-  web = (req: Request) => {
-    const path = new URL(req.url).pathname;
-    if (path === "/")
-      return new Response(Bun.file(root + "index.html"), {
-        headers: { "Cache-Control": "no-store" },
-      });
-    const asset = build.outputs.find((o) => o.path === "." + path);
-    return asset
-      ? new Response(asset, {
-          headers: { "Cache-Control": "no-store", "Content-Type": asset.type },
-        })
-      : new Response(null, { status: 404 });
-  };
-}
+const web = MODE === "server" ? undefined : await (await import("../web/shell")).shell();
 if (MODE === "client") {
   Bun.serve({ hostname: "127.0.0.1", port, fetch: web! });
 } else {
@@ -39,8 +16,12 @@ if (MODE === "client") {
   const db = new Database(dir + "/factory.sqlite");
   const app = start(db, port, web, CLIENT_ORIGIN);
   if (process.argv.includes("--revoke")) app.revoke();
-  writeFileSync(dir + "/pair", app.pair(), { mode: 0o600 });
-  console.log("Pair within five minutes using the code in " + dir + "/pair");
+  function pair() {
+    writeFileSync(dir + "/pair", app.pair(), { mode: 0o600 });
+    console.log("Pair within five minutes using the code in " + dir + "/pair");
+  }
+  pair();
+  process.on("SIGHUP", pair);
   let tick = 0;
   async function refresh() {
     try {
