@@ -139,3 +139,47 @@ test("merged details keep request, verdicts and thread messages without fetching
   expect(await detail("sample", db, run, read)).toEqual(first);
   expect(reads).toBe(2);
 });
+
+test("only an issue's own branch counts as a factory merge, even without a recorded claim", async () => {
+  const issue = (number: number, claimed: boolean, headRefName: string) => ({
+    number,
+    title: "Sample",
+    labels: { nodes: [] },
+    timelineItems: {
+      nodes: claimed
+        ? [{ label: { name: "agent-working" }, createdAt: "2026-01-01T08:00:00Z" }]
+        : [],
+    },
+    comments: { nodes: [] },
+    closedByPullRequestsReferences: {
+      nodes: [
+        {
+          number: number + 10,
+          headRefName,
+          mergedAt: "2026-01-01T09:30:00Z",
+          body: "",
+          comments: { nodes: [] },
+        },
+      ],
+    },
+  });
+  const closed = {
+    nodes: [
+      issue(1, true, "dependabot/npm/sample"),
+      issue(2, true, "issue-21-other"),
+      issue(3, false, "team/issue-3-sample"),
+    ],
+  };
+  const result = await kira(
+    "sample",
+    new Database(),
+    async (tool) => {
+      if (tool === "git") return "git@github.com:sample/example.git";
+      if (tool === "t3") return "[]";
+      return JSON.stringify({ data: { repository: { open: { nodes: [] }, closed } } });
+    },
+    "/nonexistent",
+  );
+  expect(result.runs.map((r) => r.id)).toEqual(["3"]);
+  expect(result.runs[0]?.hours).toBeUndefined();
+});

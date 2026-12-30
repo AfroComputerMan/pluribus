@@ -72,10 +72,11 @@ function runsFor(issue: Issue, closed: boolean, base: string): Run[] {
       : [],
   );
   const claim = events.find((e) => e.stage === "Engineering")?.at;
-  if (closed && !claim) return [];
   const prs = issue.closedByPullRequestsReferences.nodes;
-  const own =
-    prs.find((p) => p.headRefName.split("/").at(-1)?.startsWith(`issue-${number}-`)) ?? prs[0];
+  const matching = prs.filter((p) =>
+    p.headRefName.split("/").at(-1)?.startsWith(`issue-${number}-`),
+  );
+  const own = matching[0] ?? prs[0];
   const notes = [
     ...issue.comments.nodes,
     ...prs.flatMap((p) =>
@@ -105,7 +106,7 @@ function runsFor(issue: Issue, closed: boolean, base: string): Run[] {
         : claim
           ? "engineer"
           : undefined;
-  return (closed ? prs.filter((p) => p.mergedAt) : [own]).map((p) => {
+  return (closed ? matching.filter((p) => p.mergedAt) : [own]).map((p) => {
     const merged = closed ? (p?.mergedAt ?? undefined) : undefined;
     const reviews = p?.comments.nodes.filter((c) => /^VERDICT:/m.test(c.body)) ?? [];
     const history = [...events];
@@ -340,8 +341,10 @@ async function localReports(sessions: string, path: string, base: string, read: 
       "--pretty=%cI %s",
       "origin/dev",
     ).catch(() => "");
-    for (const [, date, pr] of log.matchAll(/^(\S+) Merge pull request #(\d+) /gm))
-      merges.set(pr!, new Date(date!).toISOString());
+    for (const [, date, pr, issue] of log.matchAll(
+      /^(\S+) Merge pull request #(\d+) from \S+\/issue-(\d+)-/gm,
+    ))
+      merges.set(`${issue}-${pr}`, new Date(date!).toISOString());
   }
   for (const file of files.filter((f) => f.endsWith("-metrics.json"))) {
     const data = await Bun.file(join(evaluations, file))
@@ -350,7 +353,7 @@ async function localReports(sessions: string, path: string, base: string, read: 
     if (!Array.isArray(data?.agents?.prs)) continue;
     const initial = rows.length;
     for (const p of data.agents.prs) {
-      const merged = merges.get(String(p?.pr));
+      const merged = merges.get(`${p?.issue}-${p?.pr}`);
       if (!merged) continue;
       const row = run.safeParse({
         id: String(p.issue) + "-" + p.pr,
@@ -413,7 +416,7 @@ export async function kira(
   const [owner, name] = repo.split("/") as [string, string];
   const base = "https://github.com/" + repo;
   const warnings: string[] = [];
-  const cached = cache(db, repo + ":2", warnings);
+  const cached = cache(db, repo + ":3", warnings);
   type Page = {
     active: Run[];
     history: Run[];
@@ -510,7 +513,7 @@ export async function kira(
     ids.add(row.id);
     runs.push(row);
   }
-  const links = await cached<Record<string, string>>(
+  const links = await cache(db, repo + ":2", warnings)<Record<string, string>>(
     "T3",
     600000,
     async () => {
