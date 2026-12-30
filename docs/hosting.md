@@ -228,6 +228,10 @@ This hook is an operator setting and is off by default. Remove that one command
 to disable it again. A process started with `nohup` alone cannot survive a
 container restart.
 
+A scheduler that already runs on the host can call `deploy/restart.sh ensure`
+instead. It exits at once while the app and its Tailscale node are up, and
+starts them when either is down.
+
 ### First enrolment only
 
 Use a separate userspace node if the host daemon is unavailable. This

@@ -1,9 +1,5 @@
 name: CI
 
-# Build + verify every PR (and pushes to main). There is no test framework yet,
-# so the gate is: the frontend type-checks & builds, the Bun sidecar compiles,
-# and the Rust/Tauri backend compiles (cargo check). fmt/clippy are advisory for now.
-
 on:
   pull_request:
     branches: [main, dev]
@@ -55,6 +51,9 @@ jobs:
 
       - name: Install JS dependencies (root)
         run: bun install
+
+      - name: Type-check and test the factory server and client
+        run: bunx tsc -p apps/tsconfig.json --noEmit && bun test apps packages
 
       # The sidecar is a nested package with its own deps + lockfile; `bun run
       # build:sidecar` (bun --compile) resolves them from this directory.
