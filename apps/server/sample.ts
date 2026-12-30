@@ -26,24 +26,17 @@ export function sample(tick: number): Factory {
       waiting,
       stage: stages[step]!,
       lane: "Web",
-      events: stages
-        .slice(0, step + 1)
-        .map((stage, j) => ({
-          stage,
-          text:
-            j === step && waiting
-              ? waiting
-              : [
-                  "Request accepted",
-                  "Changes prepared",
-                  "Checks completed",
-                  "Published",
-                ][j]!,
-          gate: j === step && !!waiting,
-        })),
+      events: stages.slice(0, step + 1).map((stage, j) => ({
+        stage,
+        text:
+          j === step && waiting
+            ? waiting
+            : ["Request accepted", "Changes prepared", "Checks completed", "Published"][j]!,
+        gate: j === step && !!waiting,
+      })),
       ...(step === 3
         ? {
-            merged: new Date(Date.UTC(2026, 11, 30 - i)).toISOString(),
+            merged: new Date(Date.now() - i * 86400000).toISOString().slice(0, 10),
             cost: i * 1.42,
             hours: i / 4,
             turns: i + 2,

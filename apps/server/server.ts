@@ -1,11 +1,6 @@
 import { Database } from "bun:sqlite";
 import type { ServerWebSocket } from "bun";
-import {
-  factory,
-  request,
-  type Factory,
-  type Frame,
-} from "../../packages/protocol";
+import { factory, request, type Factory, type Frame } from "../../packages/protocol";
 import { randomBytes, createHash } from "node:crypto";
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 type Client = {
@@ -27,23 +22,15 @@ export function start(
   db.run(
     "CREATE TABLE IF NOT EXISTS access(hash TEXT PRIMARY KEY, expires INTEGER, pairing INTEGER)",
   );
-  db.run(
-    "CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, page TEXT, data TEXT)",
-  );
+  db.run("CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, page TEXT, data TEXT)");
   db.run("CREATE INDEX IF NOT EXISTS by_page ON events(page,seq)");
   if (!db.query("SELECT id FROM identity").get())
     db.run("INSERT INTO identity VALUES (?)", [crypto.randomUUID()]);
-  const { id: log } = db
-    .query<{ id: string }, []>("SELECT id FROM identity")
-    .get()!;
+  const { id: log } = db.query<{ id: string }, []>("SELECT id FROM identity").get()!;
   const clients = new Set<Socket>();
   function grant(pairing: number, ttl: number) {
     const token = randomBytes(pairing ? 12 : 32).toString("base64url");
-    db.run("INSERT INTO access VALUES(?,?,?)", [
-      digest(token),
-      Date.now() + ttl,
-      pairing,
-    ]);
+    db.run("INSERT INTO access VALUES(?,?,?)", [digest(token), Date.now() + ttl, pairing]);
     return token;
   }
   const valid = db.query<{ pairing: number }, [string, number]>(
@@ -52,8 +39,8 @@ export function start(
   const recent = db.query<{ seq: number; data: string }, [string, number]>(
     "SELECT seq,data FROM events WHERE page=? AND seq>? ORDER BY seq LIMIT 101",
   );
-  const last = db.query<{ seq: number; data: string }, [string]>(
-    "SELECT seq,data FROM events WHERE page=? ORDER BY seq DESC LIMIT 1",
+  const last = db.query<{ seq: number }, [string]>(
+    "SELECT seq FROM events WHERE page=? ORDER BY seq DESC LIMIT 1",
   );
   db.run("CREATE TABLE IF NOT EXISTS views(page TEXT PRIMARY KEY,data TEXT)");
   const current = new Map<string, Factory>(
@@ -66,12 +53,11 @@ export function start(
   function sync(ws: Socket, token?: string) {
     const { page, since, hash } = ws.data;
     if (!valid.get(hash, Date.now())) return ws.close(4401);
-    if (!ready) return;
+
     const view = current.get(page) ?? { ...current.get("runs")!, runs: [] };
     const { runs, ...meta } = view;
     const seq = last.get(page)?.seq ?? 0;
-    const rows =
-      since?.log === log && since.seq <= seq ? recent.all(page, since.seq) : [];
+    const rows = since?.log === log && since.seq <= seq ? recent.all(page, since.seq) : [];
     const reset =
       since?.log !== log ||
       since.seq > seq ||
@@ -110,17 +96,39 @@ export function start(
   function publish(input: Factory) {
     const { runs, ...meta } = factory.parse(input);
     const views = new Map<string, Factory>();
-    for (const page of ["home", "runs", "metrics", "blueprint"]) {
-      const items = runs
-        .filter((r) =>
-          page === "home" ? r.waiting : page === "metrics" ? r.merged : true,
-        )
-        .map((r) => ({ ...r, events: [] }));
-      views.set(page, { ...meta, runs: items });
-    }
+    const list = runs.map(({ id, title, stage, lane, pr, merged, waiting }) => ({
+      id,
+      title,
+      stage,
+      lane,
+      pr,
+      merged,
+      waiting,
+      events: [],
+    }));
+    views.set("runs", { ...meta, runs: list });
+    views.set("home", { ...meta, runs: list.filter((r) => r.waiting) });
+    views.set("blueprint", {
+      ...meta,
+      runs: runs.map(({ id, stage }) => ({ id, stage, title: "", events: [] })),
+    });
+    views.set("metrics", {
+      ...meta,
+      runs: runs
+        .filter((r) => r.merged)
+        .map(({ id, title, stage, merged, cost, hours, handovers }) => ({
+          id,
+          title,
+          stage,
+          merged,
+          cost,
+          hours,
+          handovers,
+          events: [],
+        })),
+    });
     for (const r of runs) views.set("run/" + r.id, { ...meta, runs: [r] });
-    for (const page of current.keys())
-      if (!views.has(page)) views.set(page, { ...meta, runs: [] });
+    for (const page of current.keys()) if (!views.has(page)) views.set(page, { ...meta, runs: [] });
     const changed = new Set<string>();
     db.transaction(() => {
       for (const [page, view] of views) {
@@ -135,33 +143,28 @@ export function start(
           !updates.length &&
           !old.size &&
           prev &&
-          JSON.stringify({ ...prev, runs: [] }) ===
-            JSON.stringify({ ...view, runs: [] })
+          JSON.stringify({ ...prev, runs: [] }) === JSON.stringify({ ...view, runs: [] })
         )
           continue;
         db.run("INSERT INTO events(page,data) VALUES(?,?)", [
           page,
           JSON.stringify({ runs: updates, removed: [...old.keys()] }),
         ]);
-        db.run("INSERT OR REPLACE INTO views VALUES(?,?)", [
-          page,
-          JSON.stringify(view),
-        ]);
+        db.run("INSERT OR REPLACE INTO views VALUES(?,?)", [page, JSON.stringify(view)]);
         changed.add(page);
       }
     })();
     for (const [page, view] of views) current.set(page, view);
-    const first = !ready;
+
     ready = true;
-    for (const ws of clients) if (first || changed.has(ws.data.page)) sync(ws);
+    for (const ws of clients) if (changed.has(ws.data.page)) sync(ws);
   }
   const server = Bun.serve<Client>({
     hostname: "127.0.0.1",
     port,
     fetch(req, s) {
       const url = new URL(req.url);
-      if (url.pathname !== "/socket")
-        return web?.(req) ?? new Response(null, { status: 404 });
+      if (url.pathname !== "/socket") return web?.(req) ?? new Response(null, { status: 404 });
       const from = req.headers.get("origin");
       if (from !== s.url.origin && (!origin || from !== origin))
         return new Response(null, { status: 403 });
@@ -204,9 +207,10 @@ export function start(
     server,
     publish,
     pair: (ttl = 300000) => grant(1, ttl),
-    revoke() {
-      db.run("DELETE FROM access");
-      for (const ws of clients) ws.close(4401);
+    revoke(token?: string) {
+      const hash = token ? digest(token) : null;
+      db.run("DELETE FROM access WHERE ? IS NULL OR hash=?", [hash, hash]);
+      for (const ws of clients) if (!hash || ws.data.hash === hash) ws.close(4401);
     },
   };
 }

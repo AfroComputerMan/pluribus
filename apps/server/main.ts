@@ -7,9 +7,7 @@ import { sample } from "./sample";
 const { PORT, FACTORY_PATH, CLIENT_ORIGIN, MODE } = process.env;
 const port = Number(PORT || 4310);
 const dir =
-  homedir() +
-  "/.local/share/pluribus/" +
-  (FACTORY_PATH ? Bun.hash(FACTORY_PATH) : "sample");
+  homedir() + "/.local/share/pluribus/" + (FACTORY_PATH ? Bun.hash(FACTORY_PATH) : "sample");
 let web;
 if (MODE !== "server") {
   const root = import.meta.dir + "/../web/";
@@ -22,9 +20,16 @@ if (MODE !== "server") {
   if (!build.success) throw new AggregateError(build.logs);
   web = (req: Request) => {
     const path = new URL(req.url).pathname;
-    if (path === "/") return new Response(Bun.file(root + "index.html"));
+    if (path === "/")
+      return new Response(Bun.file(root + "index.html"), {
+        headers: { "Cache-Control": "no-store" },
+      });
     const asset = build.outputs.find((o) => o.path === "." + path);
-    return asset ? new Response(asset) : new Response(null, { status: 404 });
+    return asset
+      ? new Response(asset, {
+          headers: { "Cache-Control": "no-store", "Content-Type": asset.type },
+        })
+      : new Response(null, { status: 404 });
   };
 }
 if (MODE === "client") {
