@@ -1,0 +1,9 @@
+schemaVersion: "0.2.0"
+name: Orchard · Sample
+description: Sample factory for an invented ordering app.
+codeForges: [github]
+repositories:
+  - owner: sample
+    name: orchard
+workerDefaults:
+  model: sample-model

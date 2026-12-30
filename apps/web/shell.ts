@@ -1,12 +1,15 @@
 import { Resvg } from "@resvg/resvg-js";
 
-export async function shell() {
+export async function shell(server = "") {
   const root = import.meta.dir + "/";
   const build = await Bun.build({
     entrypoints: [root + "app.tsx"],
     minify: true,
     target: "browser",
-    define: { "process.env.NODE_ENV": '"production"' },
+    define: {
+      "process.env.SERVER_URL": JSON.stringify(server),
+      "process.env.NODE_ENV": '"production"',
+    },
   });
   if (!build.success) throw new AggregateError(build.logs);
   const assets = new Map<string, Blob>();

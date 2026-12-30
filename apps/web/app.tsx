@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { List, age } from "./rows";
+import { Extra, Scores } from "./extra";
+import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   House,
   ChartNoAxesCombined,
-  ListFilter,
   Workflow,
   Boxes,
   Plus,
@@ -15,9 +16,7 @@ import {
   History,
   ChevronRight,
   ArrowUpRight,
-  Search,
   MessageCircleQuestion,
-  GitPullRequest,
   Users,
   Clock3,
   Target,
@@ -26,12 +25,12 @@ import {
   FileCode,
   Settings,
   Layers,
-  Check,
   LockKeyhole,
 } from "lucide-react";
 import type { Frame, Run } from "../../packages/protocol";
-import { connect } from "./connection";
-import { Metrics, Blueprint } from "./views";
+import { connect, defaultAddress } from "./connection";
+import { Blueprint } from "./blueprint";
+import { Metrics } from "./views";
 import "./app.css";
 
 const nav = [
@@ -43,9 +42,11 @@ const nav = [
   ["Scorers", Target],
   ["Self-improvement", Sparkles],
   ["Benchmarks", Gauge],
+  ["Connectors", Plug],
   ["Factory definition", FileCode],
   ["Factory settings", Settings],
 ] as const;
+const slug = (label: string) => label.toLowerCase().replace("factory ", "");
 const root = createRoot(document.getElementById("root")!);
 const route = () => location.hash.slice(1) || "home";
 let current: Frame | undefined,
@@ -77,7 +78,7 @@ function render() {
 }
 function visit() {
   if (route() === "connect") return render();
-  if (!/^(runs|home|blueprint|metrics|run\/.+)$/.test(route())) {
+  if (!/^(home|run\/.+)$/.test(route()) && !nav.some(([label]) => slug(label) === route())) {
     location.hash = "home";
     return;
   }
@@ -106,12 +107,7 @@ function Connect({ status }: { status: string }) {
         <h1>Connect to a server</h1>
         <label>
           Server address
-          <input
-            name="address"
-            type="url"
-            required
-            defaultValue={localStorage.address || location.origin}
-          />
+          <input name="address" type="url" required defaultValue={defaultAddress()} />
         </label>
         <label>
           Pairing code
@@ -135,10 +131,36 @@ function Connect({ status }: { status: string }) {
 }
 function Shell({ data, status }: { data: Frame; status: string }) {
   const { runs, page, meta } = data;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [ping, check] = useState(0);
+  const [reply, respond] = useState("");
+  useEffect(() => {
+    if (!ping) return;
+    if (data.pong === ping) {
+      respond("Server responded in " + (Date.now() - ping) + " ms");
+      return;
+    }
+    const timer = setTimeout(() => respond("No response within 8 seconds"), 8000);
+    return () => clearTimeout(timer);
+  }, [ping, data.pong]);
+  function testConnection() {
+    const now = Date.now();
+    check(now);
+    respond("Checking…");
+    client.action({ ping: now });
+    dialog.current?.showModal();
+  }
   const [open, toggle] = useState(false);
   const [dark, theme] = useState(document.documentElement.dataset.theme === "dark");
   const run = page.startsWith("run/") ? runs[0] : undefined;
-  const name = page.startsWith("run/") ? "Runs" : page[0].toUpperCase() + page.slice(1);
+  const name = page.startsWith("run/")
+    ? "Runs"
+    : nav.find(([label]) => slug(label) === page)?.[0] || "Home";
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => refresh((n) => n + 1), 30000);
+    return () => clearInterval(id);
+  }, []);
   const key = data.log;
   const read = (k: string): [string, string][] => JSON.parse(localStorage.getItem(key + k) || "[]");
   const [pins, setPins] = useState(() => read("pins"));
@@ -197,23 +219,12 @@ function Shell({ data, status }: { data: Frame; status: string }) {
               New run
             </button>
           )}
-          {nav.map(([label, Icon], i) =>
-            i < 3 ? (
-              <a
-                key={label}
-                className={name === label ? "on" : ""}
-                href={"#" + label.toLowerCase()}
-              >
-                <Icon />
-                {label}
-              </a>
-            ) : (
-              <button key={label} disabled>
-                <Icon />
-                {label}
-              </button>
-            ),
-          )}
+          {nav.map(([label, Icon]) => (
+            <a key={label} className={name === label ? "on" : ""} href={"#" + slug(label)}>
+              <Icon />
+              {label}
+            </a>
+          ))}
           <hr />
           <small>
             <Pin />
@@ -235,7 +246,7 @@ function Shell({ data, status }: { data: Frame; status: string }) {
           </button>
           <span className="truncate">{meta.name}</span>
           <ChevronRight />
-          <a href={"#" + name.toLowerCase()}>{name}</a>
+          <a href={"#" + slug(name)}>{name}</a>
           {run && (
             <>
               <ChevronRight />
@@ -255,114 +266,67 @@ function Shell({ data, status }: { data: Frame; status: string }) {
             </>
           )}
           <div className="space" />
-          <a className="state" href="#connect">
+          <button title="Check connection" className="state" onClick={testConnection}>
             <i className={status ? "warn" : ""} />
-            {status || "Live"}
-          </a>
+            {status || (meta.updated ? "Updated " + age(meta.updated) : "Live")}
+          </button>
+          <dialog ref={dialog}>
+            <h1>Connection check</h1>
+            <p role="status">{reply}</p>
+            <p>{meta.updated ? "Source updated " + age(meta.updated) : meta.name}</p>
+            <button onClick={() => dialog.current?.close()}>Close</button>
+            <a href="#connect">Connect to another server</a>
+          </dialog>
         </header>
         {meta.warning && <div className="notice">{meta.warning}</div>}
         <article key={page}>
           {page === "metrics" ? (
             <Metrics data={data} />
           ) : page === "blueprint" ? (
-            <Blueprint data={data} />
+            <>
+              <h1 className="sr">Blueprint</h1>
+              <Blueprint data={data} />
+            </>
           ) : run ? (
-            <Detail run={run} />
+            <Detail run={run} grading={data.grading} />
           ) : page.startsWith("run/") ? (
             <p>
               Run unavailable. <a href="#runs">All runs</a>
             </p>
-          ) : (
+          ) : page === "home" || page === "runs" ? (
             <List data={data} />
+          ) : (
+            <Extra data={data} name={name} revoke={(revoke) => client.action({ revoke })} />
           )}
         </article>
       </main>
     </div>
   );
 }
-function List({ data }: { data: Frame }) {
-  const [search, filter] = useState("");
-  const [stage, select] = useState("");
-  const home = data.page === "home";
-  const rows = data.runs.filter(
-    (r) =>
-      (!stage || r.stage === stage) &&
-      (r.title + " " + r.id + " " + (r.waiting || "")).toLowerCase().includes(search.toLowerCase()),
-  );
-  return (
-    <>
-      <div className="heading">
-        <h1>{home ? "Waiting on you" : "Runs"}</h1>
-        <code>{rows.length}</code>
-      </div>
-      <div className="tools">
-        <label>
-          <Search />
-          <input
-            type="search"
-            aria-label="Search runs"
-            placeholder="Search"
-            value={search}
-            onChange={(e) => filter(e.target.value)}
-          />
-        </label>
-        <label>
-          <ListFilter />
-          <select aria-label="Stage" value={stage} onChange={(e) => select(e.target.value)}>
-            <option value="">All stages</option>
-            {data.meta.stages.map((s) => (
-              <option key={s}>{s}</option>
-            ))}
-          </select>
-        </label>
-      </div>
-      {rows.map((r) => (
-        <a className="row" key={r.id} href={"#run/" + r.id}>
-          <span className={"icon " + (r.waiting ? "amber" : "")}>
-            {r.waiting ? <MessageCircleQuestion /> : r.merged ? <Check /> : <GitPullRequest />}
-          </span>
-          <div className="space">
-            <b>{r.title}</b>
-            <div className="sub">
-              {home
-                ? r.waiting
-                : [r.lane, r.pr && "PR #" + r.pr.split("/").pop(), r.merged?.slice(0, 10)]
-                    .filter(Boolean)
-                    .join(" · ")}
-            </div>
-          </div>
-          <code>#{r.id.split("-")[0]}</code>
-          <span className="badge">{r.stage}</span>
-          <ChevronRight />
-        </a>
-      ))}
-      {!rows.length && (
-        <p>
-          {search || stage
-            ? "No matching runs."
-            : home
-              ? "Nothing waiting on you."
-              : "No runs yet."}
-        </p>
-      )}
-    </>
-  );
-}
-function Detail({ run: r }: { run: Run }) {
+function Detail({ run: r, grading }: { run: Run; grading?: string }) {
   return (
     <>
       <h1>{r.title}</h1>
       <div className="detail">
         <section>
           <small>Timeline</small>
+          {r.workers?.length ? <p className="workers">Workers · {r.workers.join(" · ")}</p> : null}
           {r.events.map((e, i) => (
             <div key={i} className={"event " + (e.gate ? "gate" : "")}>
               <strong>
                 {e.gate ? <MessageCircleQuestion /> : <Workflow />}
                 {e.stage}
+                {e.worker && " · " + e.worker}
+                {e.role && " · " + e.role}
               </strong>
               {e.at && <time>{new Date(e.at).toLocaleString()}</time>}
-              <p>{e.text}</p>
+              {e.duration != null && (
+                <time>
+                  {" "}
+                  · {Math.floor(e.duration / 60)}m {Math.round(e.duration % 60)}s
+                </time>
+              )}
+              <p className="prose">{e.text}</p>
               {e.gate && r.issue && (
                 <a href={r.issue} target="_blank" rel="noreferrer">
                   Respond on issue <ArrowUpRight />
@@ -378,7 +342,7 @@ function Detail({ run: r }: { run: Run }) {
             ["Lane", r.lane],
             ["Turns", r.turns],
             ["Review rounds", r.rounds],
-            ["Spend", r.cost != null ? "$" + r.cost.toFixed(2) : null],
+            ["List price", r.cost != null ? "$" + r.cost.toFixed(2) : null],
           ].map(([label, value]) => (
             <div key={label}>
               {label}
@@ -389,7 +353,7 @@ function Detail({ run: r }: { run: Run }) {
             [
               ["T3 Code", r.thread],
               ["Issue", r.issue],
-              ["Pull request", r.pr],
+              ["Pull request" + (r.pr ? " #" + r.pr.split("/").pop() : ""), r.pr],
             ] as const
           ).map(([label, url]) =>
             url ? (
@@ -404,6 +368,22 @@ function Detail({ run: r }: { run: Run }) {
               </div>
             ),
           )}
+          <button
+            className="primary"
+            disabled={!!grading?.startsWith("Grading")}
+            onClick={() => {
+              if (
+                confirm(
+                  "Send the displayed transcript to your Claude subscription to grade this run?",
+                )
+              )
+                client.action({ grade: r.id });
+            }}
+          >
+            Grade run
+          </button>
+          {grading && <p role="status">{grading}</p>}
+          <Scores run={r} />
         </aside>
       </div>
     </>

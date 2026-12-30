@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { run, type Factory, type Run } from "../../packages/protocol";
@@ -10,14 +11,14 @@ const labels: Record<string, [string, string]> = {
   "agent-working": ["Engineering", "An agent claimed the issue."],
   "ready-for-agent": ["Queued", "Ready for an agent to claim."],
 };
-const query = `query($owner:String!, $name:String!) {
+const query = `query($owner:String!, $name:String!, $after:String, $backfill:Boolean!, $since:DateTime) {
   repository(owner:$owner,name:$name) {
-    open:issues(first:100,states:OPEN,labels:${JSON.stringify(Object.keys(labels))},orderBy:{field:UPDATED_AT,direction:DESC}) {totalCount nodes{...work}}
-    closed:issues(first:100,states:CLOSED,orderBy:{field:UPDATED_AT,direction:DESC}) {nodes{...work}}
+    open:issues(first:100,states:OPEN,labels:${JSON.stringify(Object.keys(labels))},orderBy:{field:UPDATED_AT,direction:DESC}) @skip(if:$backfill) {totalCount nodes{...work}}
+    closed:issues(first:100,after:$after,filterBy:{since:$since},states:CLOSED,orderBy:{field:UPDATED_AT,direction:DESC}) {pageInfo{hasNextPage endCursor} nodes{...work}}
   }
 }
 fragment work on Issue {
-  number title labels(first:20){nodes{name}}
+  number title updatedAt labels(first:20){nodes{name}}
   timelineItems(last:50,itemTypes:[LABELED_EVENT]){nodes{...on LabeledEvent{createdAt label{name}}}}
   comments(last:50){nodes{createdAt body}}
   closedByPullRequestsReferences(first:3,includeClosedPrs:true){nodes{
@@ -29,6 +30,7 @@ type Note = { body: string; createdAt: string };
 type Issue = {
   number: number;
   title: string;
+  updatedAt: string;
   labels: { nodes: { name: string }[] };
   timelineItems: { nodes: { label: { name: string }; createdAt: string }[] };
   comments: { nodes: Note[] };
@@ -43,14 +45,27 @@ type Issue = {
   };
 };
 
+type Event = Run["events"][number];
+function byTime(a: Event, b: Event) {
+  return (a.at ?? "9999").localeCompare(b.at ?? "9999");
+}
+function timeline(events: Run["events"]) {
+  events.sort(byTime);
+  return events.map((e, i) => {
+    const next = events[i + 1]?.at;
+    return e.at && next ? { ...e, duration: (Date.parse(next) - Date.parse(e.at)) / 1000 } : e;
+  });
+}
+
 function runsFor(issue: Issue, closed: boolean, base: string): Run[] {
   const { number, title } = issue;
   const tags = issue.labels.nodes.map((l) => l.name);
+  const past = issue.timelineItems.nodes.map((e) => e.label.name);
   const stage = closed
     ? "Merged"
     : labels[Object.keys(labels).find((l) => tags.includes(l)) ?? ""]?.[0];
   if (!stage) return [];
-  const waiting = stage === "Needs info" || stage === "Human review";
+  const held = stage === "Needs info" || stage === "Human review";
   const events: Run["events"] = issue.timelineItems.nodes.flatMap(({ label, createdAt }) =>
     Object.hasOwn(labels, label.name)
       ? [{ stage: labels[label.name]![0], text: labels[label.name]![1], at: createdAt }]
@@ -72,6 +87,7 @@ function runsFor(issue: Issue, closed: boolean, base: string): Run[] {
   ]
     .filter((c) => c.body.includes("<!-- factory:handover -->"))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const waiting = held && notes.length > 0;
   const lines =
     notes
       .at(-1)
@@ -80,14 +96,35 @@ function runsFor(issue: Issue, closed: boolean, base: string): Run[] {
   const pick = (lines.find((l) => l.startsWith("**My pick:**")) ?? lines[0])
     ?.replaceAll("**", "")
     .slice(0, 500);
-  const lane =
-    ["local-model", "desktop", "design"].find((l) => tags.includes(l)) ??
-    (claim ? "engineer" : undefined);
+  const lane = past.includes("local-model")
+    ? "local"
+    : past.includes("desktop")
+      ? "desktop"
+      : past.includes("design")
+        ? "designer"
+        : claim
+          ? "engineer"
+          : undefined;
   return (closed ? prs.filter((p) => p.mergedAt) : [own]).map((p) => {
     const merged = closed ? (p?.mergedAt ?? undefined) : undefined;
+    const reviews = p?.comments.nodes.filter((c) => /^VERDICT:/m.test(c.body)) ?? [];
     const history = [...events];
+    for (const review of reviews)
+      history.push({
+        stage: "Review",
+        text: review.body.match(/^VERDICT:.*/m)![0],
+        worker: "Reviewer",
+        at: review.createdAt,
+      });
+    history.sort(byTime);
+    const last = history.at(-1);
+    const currentStage =
+      stage === "Engineering" && last?.stage === "Review" && /VERDICT:\s*APPROVE/.test(last.text)
+        ? "Review"
+        : stage;
     if (merged && p) history.push({ stage, text: `Merged #${p.number}`, at: merged });
-    else if (history.at(-1)?.stage !== stage) history.push({ stage, text: stage });
+    else if (history.at(-1)?.stage !== currentStage)
+      history.push({ stage: currentStage, text: currentStage, at: issue.updatedAt });
     if (waiting)
       history[history.length - 1] = {
         stage,
@@ -95,31 +132,50 @@ function runsFor(issue: Issue, closed: boolean, base: string): Run[] {
         gate: true,
         at: notes.at(-1)?.createdAt ?? history.at(-1)?.at,
       };
-    const raw = p?.body?.match(/^<!-- agent-run (\{.*\})\s*-->\s*$/m)?.[1];
-    type Agent = { name: string; agent: string; costUsd?: number; turns?: number };
+    const raw = p?.body
+      ?.split(/^## Agent run\r?$/m)
+      .at(-1)
+      ?.match(/^<!-- agent-run (\{.*\})\s*-->\s*$/m)?.[1];
+    type Agent = {
+      models?: string[];
+      name: string;
+      agent: string;
+      costUsd?: number;
+      turns?: number;
+    };
     let agents: Agent[] = [];
     if (raw) {
       try {
-        agents = JSON.parse(raw).agents.filter((a: Agent) => a.agent !== "delegated");
+        const rows = JSON.parse(raw).agents;
+        if (Array.isArray(rows)) agents = rows;
       } catch {
         agents = [];
       }
     }
     const main = agents.find((a) => a?.name === "main");
-    const priced = agents.length > 0 && agents.every((a) => Number.isFinite(a?.costUsd));
+    const billed = agents.filter((a) => a?.agent !== "delegated");
+    const priced = billed.length > 0 && billed.every((a) => Number.isFinite(a?.costUsd));
     return run.parse({
       id: merged && p && p !== own ? `${number}-${p.number}` : String(number),
       title,
-      stage,
+      stage: currentStage,
       lane,
+      model:
+        Array.isArray(main?.models) && typeof main.models.at(-1) === "string"
+          ? main.models.at(-1)
+          : undefined,
+      workers: agents.map((a) => a?.name).filter((n) => typeof n === "string"),
+      updated: issue.updatedAt,
+      waitingSince: waiting ? notes.at(-1)?.createdAt : undefined,
+      parked: held && !waiting,
       merged,
       issue: `${base}/issues/${number}`,
       pr: p ? `${base}/pull/${p.number}` : undefined,
       waiting: waiting ? (pick ?? stage) : undefined,
-      events: history,
-      cost: priced ? agents.reduce((v, a) => v + a.costUsd!, 0) : undefined,
+      events: timeline(history),
+      cost: priced ? billed.reduce((v, a) => v + a.costUsd!, 0) : undefined,
       turns: Number.isFinite(main?.turns) ? main?.turns : undefined,
-      rounds: p?.comments.nodes.filter((c) => /^VERDICT:/m.test(c.body)).length,
+      rounds: p ? reviews.length : undefined,
       hours: claim && merged ? (Date.parse(merged) - Date.parse(claim)) / 3600000 : undefined,
       handovers: notes.filter((c) => !c.body.includes("<!-- factory:class align -->")).length,
     });
@@ -133,20 +189,14 @@ async function command(...cmd: string[]) {
   return out.trim();
 }
 
-export async function kira(path: string, db: Database, read = command): Promise<Factory> {
-  const remote = await read("git", "-C", path, "remote", "get-url", "origin");
-  const repo = remote.match(/github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?$/)?.[1];
-  if (!repo) throw Error("Expected a GitHub origin for the factory checkout");
-  const [owner, name] = repo.split("/") as [string, string];
-  const base = "https://github.com/" + repo;
-  const warnings: string[] = [];
+function cache(db: Database, repo: string, warnings: string[]) {
   db.run(
     "CREATE TABLE IF NOT EXISTS kira_cache (key TEXT PRIMARY KEY, updated INTEGER, data TEXT, stale INTEGER)",
   );
-  async function cached<T>(
+  return async function cached<T>(
     source: string,
     ttl: number,
-    pull: () => Promise<T>,
+    pull: (previous: T) => Promise<T>,
     empty: T,
   ): Promise<T> {
     const key = repo + ":" + source;
@@ -159,7 +209,7 @@ export async function kira(path: string, db: Database, read = command): Promise<
     let stale = row?.stale;
     if (!row || Date.now() - row.updated > (stale ? 60000 : ttl)) {
       try {
-        data = await pull();
+        data = await pull(data);
         stale = 0;
       } catch {
         stale = 1;
@@ -173,12 +223,26 @@ export async function kira(path: string, db: Database, read = command): Promise<
     }
     if (stale) warnings.push(source + " unavailable. Data may be out of date.");
     return data;
-  }
-  const { runs, truncated } = await cached(
+  };
+}
+
+export async function detail(path: string, db: Database, r: Run, read = command): Promise<Run> {
+  const match = r.issue?.match(/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)$/);
+  if (!match) return r;
+  const [, owner, name, number] = match;
+  const pr = r.pr?.match(/\/pull\/(\d+)$/)?.[1];
+  const warnings: string[] = [];
+  const cached = cache(db, path + ":" + r.id + ":" + (r.merged ?? "active"), warnings);
+  const ttl = r.merged ? Infinity : 60000;
+  const notes = await cached<Run["events"]>(
     "GitHub",
-    300000,
+    ttl,
     async () => {
-      const json = JSON.parse(
+      const q = `query($owner:String!, $name:String!) { repository(owner:$owner,name:$name){
+      issue(number:${number}){body createdAt comments(last:50){nodes{body createdAt}}}
+      ${pr ? `pullRequest(number:${pr}){comments(last:50){nodes{body createdAt}}}` : ""}
+    }}`;
+      const response = JSON.parse(
         await read(
           "gh",
           "api",
@@ -188,21 +252,264 @@ export async function kira(path: string, db: Database, read = command): Promise<
           "-f",
           "name=" + name,
           "-f",
-          "query=" + query,
+          "query=" + q,
         ),
       );
-      if (json.errors) throw Error("Partial response");
-      const { open, closed } = json.data.repository;
-      const active: Run[] = open.nodes.flatMap((i: Issue) => runsFor(i, false, base));
-      const history: Run[] = closed.nodes.flatMap((i: Issue) => runsFor(i, true, base));
+      if (response.errors) throw Error("Partial response");
+      const { issue, pullRequest } = response.data.repository;
+      const messages: Run["events"] = [
+        { stage: "Request", at: issue.createdAt, text: issue.body || r.title, role: "user" },
+      ];
+      const comments: Note[] = [...issue.comments.nodes, ...(pullRequest?.comments.nodes ?? [])];
+      for (const c of comments) {
+        const target = c.body.match(/<!-- factory:question-for (\d+) -->/)?.[1];
+        if (target && target !== number) continue;
+        if (c.body.includes("<!-- factory:handover -->"))
+          messages.push({ stage: "Handover", gate: true, at: c.createdAt, text: c.body });
+        else if (/^VERDICT:/m.test(c.body))
+          messages.push({ stage: "Review", worker: "Reviewer", at: c.createdAt, text: c.body });
+      }
+      return messages;
+    },
+    [],
+  );
+  const id = r.thread?.match(/^https:\/\/app\.t3\.codes\/threads\/[^/]+\/([\w%:-]+)$/)?.[1];
+  const thread = id
+    ? await cached<Run["events"]>(
+        "T3 " + id,
+        ttl,
+        async () => {
+          const { messages, error } = JSON.parse(
+            await read(
+              "t3",
+              "thread",
+              "show",
+              decodeURIComponent(id),
+              "--messages",
+              "100",
+              "--json",
+            ),
+          );
+          if (error) throw Error("Thread unavailable");
+          return messages
+            .filter(
+              (m: { role: string; text: string }) =>
+                ["user", "assistant"].includes(m.role) &&
+                typeof m.text === "string" &&
+                m.text.trim(),
+            )
+            .map((m: { role: string; text: string }) => ({
+              stage: "Thread",
+              role: m.role,
+              text: m.text,
+            }));
+        },
+        [],
+      )
+    : [];
+  const stages = r.events.filter(
+    (e) => !notes.some((n) => n.at === e.at && (n.stage === e.stage || (n.gate && e.gate))),
+  );
+  return {
+    ...r,
+    events: [
+      ...timeline([...stages, ...notes]),
+      ...thread,
+      ...warnings.map((text) => ({
+        stage: "Source",
+        text: text.split(" ")[0] + " messages could not be refreshed.",
+      })),
+    ],
+  };
+}
+
+async function localReports(sessions: string, path: string, base: string, read: typeof command) {
+  const proposals: NonNullable<Factory["proposals"]> = [];
+  const rows: Run[] = [];
+  const windows: { start: string; end: string }[] = [];
+  const evaluations = join(sessions, "evaluations");
+  const files = await readdir(evaluations).catch(() => []);
+  const merges = new Map<string, string>();
+  if (files.some((f) => f.endsWith("-metrics.json"))) {
+    const log = await read(
+      "git",
+      "-C",
+      path,
+      "log",
+      "--first-parent",
+      "--pretty=%cI %s",
+      "origin/dev",
+    ).catch(() => "");
+    for (const [, date, pr] of log.matchAll(/^(\S+) Merge pull request #(\d+) /gm))
+      merges.set(pr!, new Date(date!).toISOString());
+  }
+  for (const file of files.filter((f) => f.endsWith("-metrics.json"))) {
+    const data = await Bun.file(join(evaluations, file))
+      .json()
+      .catch(() => null);
+    if (!Array.isArray(data?.agents?.prs)) continue;
+    const initial = rows.length;
+    for (const p of data.agents.prs) {
+      const merged = merges.get(String(p?.pr));
+      if (!merged) continue;
+      const row = run.safeParse({
+        id: String(p.issue) + "-" + p.pr,
+        title: "PR #" + p.pr,
+        stage: "Merged",
+        historyOnly: true,
+        merged,
+        issue: base + "/issues/" + p.issue,
+        pr: base + "/pull/" + p.pr,
+        events: [],
+        model: p.model ?? undefined,
+        lane: p.lane,
+        turns: p.turns ?? undefined,
+        hours: p.hours ?? undefined,
+        rounds: p.review_rounds ?? undefined,
+        handovers: p.handovers ?? undefined,
+        cost: p.cost_usd ?? undefined,
+      });
+      if (row.success) rows.push(row.data);
+    }
+    if (rows.length - initial === data.agents.prs.length) {
+      const report = await Bun.file(join(evaluations, file.replace("-metrics.json", ".md")))
+        .text()
+        .catch(() => "");
+      const window = report.match(/^window: (\S+) to (\S+)/m);
+      if (window?.[1] && window[2]) windows.push({ start: window[1], end: window[2] });
+    }
+  }
+  for (const dir of [evaluations, join(sessions, "retros")]) {
+    for (const file of (await readdir(dir).catch(() => [])).filter((f) => f.endsWith(".md"))) {
+      const doc = await Bun.file(join(dir, file))
+        .text()
+        .catch(() => "");
+      const at = doc.match(/^window: .* to (\S+)/m)?.[1];
+      const title = doc.match(/^# (.*)/m)?.[1];
+      const text = doc
+        .split(/^## /m)
+        .slice(1)
+        .filter((s) =>
+          /^(Findings|Filed and commented|Goals|What I found|Carried over|Lessons without)/.test(s),
+        )
+        .join("\n")
+        .trim();
+      if (at && Number.isFinite(Date.parse(at)) && title && text)
+        proposals.push({ at, title, text });
+    }
+  }
+  return { proposals: proposals.sort((a, b) => b.at.localeCompare(a.at)), rows, windows };
+}
+
+export async function kira(
+  path: string,
+  db: Database,
+  read = command,
+  sessions = process.env.FACTORY_SESSIONS ?? join(homedir(), ".omp/factory-sessions"),
+): Promise<Factory> {
+  const remote = await read("git", "-C", path, "remote", "get-url", "origin");
+  const repo = remote.match(/github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?$/)?.[1];
+  if (!repo) throw Error("Expected a GitHub origin for the factory checkout");
+  const [owner, name] = repo.split("/") as [string, string];
+  const base = "https://github.com/" + repo;
+  const warnings: string[] = [];
+  const cached = cache(db, repo + ":2", warnings);
+  type Page = {
+    active: Run[];
+    history: Run[];
+    truncated: boolean;
+    updated?: string;
+    coverageStart?: string;
+    after?: string;
+  };
+  const empty: Page = { active: [], history: [], truncated: false };
+  async function page(after?: string, since?: string): Promise<Page> {
+    const json = JSON.parse(
+      await read(
+        "gh",
+        "api",
+        "graphql",
+        "-f",
+        "owner=" + owner,
+        "-f",
+        "name=" + name,
+        "-F",
+        "backfill=" + !!after,
+        ...(after ? ["-f", "after=" + after] : []),
+        ...(since ? ["-f", "since=" + since] : []),
+        "-f",
+        "query=" + query,
+      ),
+    );
+    if (json.errors) throw Error("Partial response");
+    const { open, closed } = json.data.repository;
+    return {
+      active: after ? [] : open.nodes.flatMap((i: Issue) => runsFor(i, false, base)),
+      history: closed.nodes.flatMap((i: Issue) => runsFor(i, true, base)),
+      truncated: !!open && open.totalCount > open.nodes.length,
+      updated: new Date().toISOString(),
+      coverageStart: closed.nodes.at(-1)?.updatedAt,
+      after: closed.pageInfo?.hasNextPage ? closed.pageInfo.endCursor : undefined,
+    };
+  }
+  const latest = await cached(
+    "GitHub",
+    300000,
+    async (prior) => {
+      const since = prior.updated
+        ? new Date(Date.parse(prior.updated) - 300000).toISOString()
+        : undefined;
+      const next = await page(undefined, since);
+      if (!since || next.after) return next;
+      const history = new Map([...prior.history, ...next.history].map((r) => [r.pr, r]));
       return {
-        runs: [...active, ...new Map(history.map((r) => [r.pr, r])).values()],
-        truncated: open.totalCount > open.nodes.length,
+        ...next,
+        history: [...history.values()],
+        coverageStart: prior.coverageStart,
+        after: prior.after,
       };
     },
-    { runs: [] as Run[], truncated: false },
+    empty,
   );
-  if (truncated) warnings.push("Showing the 100 most recently updated open issues.");
+  if (latest.truncated) warnings.push("Showing the 100 most recently updated open issues.");
+  const archive = await cached<Page>(
+    "Merge history",
+    60000,
+    async (prior) => {
+      if (!prior.updated || (latest.coverageStart && prior.updated < latest.coverageStart))
+        return { ...latest, active: [] };
+      if (
+        !prior.after ||
+        !prior.coverageStart ||
+        Date.parse(prior.coverageStart) < Date.now() - 32 * 86400000
+      )
+        return prior;
+      const next = await page(prior.after);
+      return { ...next, history: [...prior.history, ...next.history] };
+    },
+    empty,
+  );
+  const local = await cached("Reports", 300000, () => localReports(sessions, path, base, read), {
+    rows: [],
+    proposals: [],
+    windows: [],
+  });
+  let coverageStart = archive.coverageStart ?? latest.coverageStart;
+  for (const { start, end } of (local.windows ?? []).sort((a, b) =>
+    b.start.localeCompare(a.start),
+  )) {
+    if (coverageStart && end >= coverageStart && start < coverageStart) coverageStart = start;
+  }
+  const history = new Map(
+    [...local.rows, ...archive.history, ...latest.history].map((r) => [r.pr, r]),
+  );
+  const runs = [...latest.active];
+  const ids = new Set(runs.map((r) => r.id));
+  for (const row of history.values()) {
+    if (ids.has(row.id)) row.id = row.id.split("-")[0] + "-" + row.pr?.split("/").at(-1);
+    ids.add(row.id);
+    runs.push(row);
+  }
   const links = await cached<Record<string, string>>(
     "T3",
     600000,
@@ -218,28 +525,60 @@ export async function kira(path: string, db: Database, read = command): Promise<
     },
     {},
   );
-  const sessions = process.env.FACTORY_SESSIONS ?? join(homedir(), ".omp/factory-sessions");
   for (const r of runs) {
+    if (r.historyOnly) continue;
     const dir = join(sessions, "issue-" + r.id.split("-")[0]);
+    if (!r.merged) {
+      const markers = [".live", ".parked", ".questions"];
+      for (const marker of markers) {
+        const stamp = await stat(dir + marker).catch(() => null);
+        if (!stamp || stamp.mtimeMs <= Date.parse(r.updated ?? latest.updated ?? "")) continue;
+        r.updated = stamp.mtime.toISOString();
+        if (marker === ".questions" || r.parked || r.waiting) continue;
+        const stage = marker === ".parked" ? "CI" : "Engineering";
+        if (stage !== r.stage) {
+          r.stage = stage;
+          r.events.push({
+            stage,
+            text: stage === "CI" ? "Waiting for checks." : "Engineer session active.",
+            at: r.updated,
+          });
+        }
+      }
+    }
     for (const file of r.waiting ? [dir + ".questions", dir + "/thread"] : [dir + "/thread"]) {
-      const id = await Bun.file(file)
-        .text()
-        .catch(() => "");
-      if (Object.hasOwn(links, id.trim())) {
-        r.thread = links[id.trim()];
+      const id = (
+        await Bun.file(file)
+          .text()
+          .catch(() => "")
+      ).trim();
+      if (Object.hasOwn(links, id)) {
+        r.thread = links[id];
         break;
       }
     }
   }
+  runs.sort(
+    (a, b) =>
+      (a.waitingSince ?? "9999").localeCompare(b.waitingSince ?? "9999") ||
+      (b.updated ?? "").localeCompare(a.updated ?? ""),
+  );
   return {
     name: name.charAt(0).toUpperCase() + name.slice(1),
     newIssue: base + "/issues/new?labels=ready-for-agent",
-    stages: ["Queued", "Engineering", "Needs info", "CI", "Human review", "Merged"],
+    updated: latest.updated,
+    coverageStart,
+    proposals: local.proposals,
+    costLabel: "List price · USD",
+    mergedStage: "Merged",
+    stages: ["Queued", "Engineering", "Needs info", "Review", "CI", "Human review", "Merged"],
     edges: [
       ["Queued", "Engineering"],
       ["Engineering", "Needs info"],
       ["Needs info", "Queued"],
-      ["Engineering", "CI"],
+      ["Engineering", "Review"],
+      ["Review", "Engineering"],
+      ["Review", "CI"],
       ["CI", "Engineering"],
       ["CI", "Human review"],
       ["Human review", "Engineering"],

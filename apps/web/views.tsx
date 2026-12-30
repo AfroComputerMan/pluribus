@@ -1,213 +1,281 @@
-import { useState, useRef } from "react";
-import { Minus, Plus, Maximize, CalendarDays } from "lucide-react";
+import "./metrics.css";
+import { useState } from "react";
+import { CalendarDays, ListFilter } from "lucide-react";
 import type { Frame, Run } from "../../packages/protocol";
 
-export function Metrics({ data }: { data: Frame }) {
-  const [days, range] = useState(30);
-  const [tab, select] = useState(0);
-  const dates = Array.from({ length: days }, (_, i) =>
-    new Date(Date.now() - (days - i - 1) * 86400000).toISOString().slice(0, 10),
+const date = (d: Date) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+const localDay = (s: string) => new Date(s).toDateString();
+const fmt = (v?: number, unit = "") =>
+  v == null
+    ? "Not tracked"
+    : (unit === "$" ? "$" : "") +
+      v.toLocaleString("en", {
+        maximumFractionDigits: 2,
+        minimumFractionDigits: unit === "$" ? 2 : 0,
+      }) +
+      (unit === "$" ? "" : unit);
+type Stat = [string, (r: Run) => number | undefined, string?, ("mean" | "sum")?];
+function value(rows: Run[], [, get, , method]: Stat) {
+  const values = rows.map(get).filter((v): v is number => v != null);
+  if (values.length)
+    return values.reduce((s, v) => s + v, 0) / (method === "mean" ? values.length : 1);
+}
+function Trend({
+  stat,
+  dates,
+  groups,
+  coverage,
+}: {
+  stat: Stat;
+  dates: Date[];
+  groups: Run[][];
+  coverage: number;
+}) {
+  const [active, set] = useState<number>();
+  const values = groups.map((g, i) =>
+    g.length ? value(g, stat) : +dates[i] >= coverage && stat[3] !== "mean" ? 0 : undefined,
   );
-  const rows = data.runs.filter((r) => dates.includes(r.merged!.slice(0, 10)));
-  const metrics = [
-    ["Spend", "Reported cost", (r: Run) => r.cost],
-    ["Efficiency", "Mean hours to merge", (r: Run) => r.hours],
-    ["Productivity", "Merged pull requests", () => 1],
-    ["Scorers", "Graded runs", () => undefined],
-    [
-      "Autonomy",
-      "Merges without handovers",
-      (r: Run) => (r.handovers == null ? undefined : Number(!r.handovers)),
-    ],
-  ] as const;
-  const [, label, measure] = metrics[tab];
-  function summarize(list: Run[]) {
-    const values = list.map(measure).filter((n): n is number => n != null);
-    const sum = values.reduce((a, b) => a + b, 0);
-    return values.length
-      ? tab === 1
-        ? sum / values.length
-        : tab === 4
-          ? (sum * 100) / values.length
-          : sum
-      : undefined;
-  }
-  const fmt = (n?: number) =>
-    n == null
-      ? "Not tracked"
-      : (tab === 0 ? "$" : "") +
-        n.toLocaleString("en", {
-          maximumFractionDigits: 2,
-          minimumFractionDigits: tab === 0 ? 2 : 0,
-        }) +
-        (tab === 4 ? "%" : "");
-  const values = dates.map((d) => summarize(rows.filter((r) => r.merged!.startsWith(d))));
-  const max = Math.max(0, ...values.map((v) => v ?? 0));
+  const max = Math.max(1, ...values.map((n) => n ?? 0));
+  const width = 600 / values.length;
+  const point = (v: number, i: number) => [width * (i + 0.5), 135 - (130 * v) / max].join(",");
+  const pieces: string[][] = [];
+  values.forEach((v, i) => {
+    if (v == null) return;
+    if (values[i - 1] == null) pieces.push([]);
+    pieces.at(-1)!.push(point(v, i));
+  });
   return (
-    <>
-      <div className="heading">
+    <section className="plot">
+      <b>{stat[0]}</b>
+      <small>
+        {active != null
+          ? date(dates[active]) + " · " + fmt(values[active], stat[2])
+          : fmt(value(groups.flat(), stat), stat[2])}
+      </small>
+      <div className="curve">
+        <div className="ticks">
+          {[max, max / 2, 0].map((v) => (
+            <code key={v}>{fmt(v, stat[2])}</code>
+          ))}
+        </div>
+        <div className="space">
+          <svg
+            viewBox="0 0 600 140"
+            preserveAspectRatio="none"
+            role="img"
+            aria-label={stat[0]}
+            onPointerLeave={() => set(undefined)}
+          >
+            {pieces.map((line, i) => (
+              <g key={i}>
+                <polygon
+                  points={
+                    line[0].split(",")[0] +
+                    ",135 " +
+                    line.join(" ") +
+                    " " +
+                    line.at(-1)!.split(",")[0] +
+                    ",135"
+                  }
+                  fill="currentColor"
+                  opacity=".17"
+                />
+                <polyline
+                  points={line.join(" ")}
+                  fill="none"
+                  vectorEffect="non-scaling-stroke"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                />
+              </g>
+            ))}
+            {values.map((v, i) => (
+              <g key={i} onPointerMove={() => set(i)} onClick={() => set(i)}>
+                {v != null &&
+                  (i === active || (values[i - 1] == null && values[i + 1] == null)) && (
+                    <circle
+                      cx={width * (i + 0.5)}
+                      cy={135 - (130 * v) / max}
+                      r={3}
+                      fill="currentColor"
+                    />
+                  )}
+                <rect
+                  x={width * i}
+                  y={0}
+                  width={width}
+                  height={136}
+                  style={{
+                    stroke: "none",
+                    fill: v == null ? "var(--sub)" : "transparent",
+                    opacity: 0.18,
+                  }}
+                />
+              </g>
+            ))}
+          </svg>
+          <div className="axis">
+            {[0, Math.floor(dates.length / 2), dates.length - 1].map((i) => (
+              <code key={i}>{date(dates[i])}</code>
+            ))}
+          </div>
+        </div>
+      </div>
+      {values.includes(undefined) && <p>Shaded days have no recorded value.</p>}
+    </section>
+  );
+}
+export function Metrics({ data }: { data: Frame }) {
+  const [days, range] = useState(30),
+    [tab, select] = useState(0),
+    [lane, setLane] = useState(""),
+    [model, setModel] = useState("");
+  const dates = Array.from({ length: days }, (_, i) => {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - days + 1 + i);
+    return d;
+  });
+  const filtered = data.runs.filter(
+    (r) => (!lane || r.lane === lane) && (!model || r.model === model),
+  );
+  const groups = dates.map((d) =>
+    filtered.filter((r) => r.merged && localDay(r.merged) === d.toDateString()),
+  );
+  const rows = groups.flat();
+  const price: Stat = [data.meta.costLabel || "List price", (r) => r.cost, "$"],
+    per: Stat = ["Cost per priced PR", (r) => r.cost, "$", "mean"],
+    hours: Stat = ["Hours to merge", (r) => r.hours, "h", "mean"],
+    turns: Stat = ["Turns per PR", (r) => r.turns, "", "mean"],
+    rounds: Stat = ["Review rounds per PR", (r) => r.rounds, "", "mean"],
+    merged: Stat = ["Merged PRs", () => 1],
+    handover: Stat = ["Handovers", (r) => r.handovers],
+    auto: Stat = [
+      "No handover",
+      (r) => (r.handovers == null ? undefined : r.handovers ? 0 : 100),
+      "%",
+      "mean",
+    ],
+    priced: Stat = ["Priced PRs", (r) => Number(r.cost != null)],
+    graded: Stat = ["Graded PRs", (r) => (r.scores ? 1 : undefined)],
+    pass = (name: string): Stat => [
+      name,
+      (r) => {
+        const s = r.scores?.find((v) => v.scorer === name);
+        return !s || s.result === "unknown" ? undefined : Number(s.result === "pass") * 100;
+      },
+      "%",
+      "mean",
+    ];
+  const tabs: [string, Stat[]][] = [
+    ["Spend", [price, per, priced, merged]],
+    ["Efficiency", [hours, turns, rounds, per]],
+    ["Productivity", [merged, hours, turns, rounds]],
+    ["Scorers", [graded, pass("tests-run"), pass("task-compliance")]],
+    ["Autonomy", [auto, handover, rounds, merged]],
+  ];
+  const stats = tabs[tab][1];
+  const coverage = Date.parse(data.meta.coverageStart || "");
+  return (
+    <div className="metrics">
+      <div className="metricTop">
         <h1>Metrics</h1>
-        <div className="space" />
+        <div className="tabs">
+          {tabs.map(([t], i) => (
+            <button key={t} className={i === tab ? "active" : ""} onClick={() => select(i)}>
+              {t}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="filters">
+        <ListFilter />
+        {(["lane", "model"] as const).map((k) => (
+          <label key={k}>
+            <select
+              aria-label={k}
+              value={k === "lane" ? lane : model}
+              onChange={(e) => (k === "lane" ? setLane : setModel)(e.target.value)}
+            >
+              <option value="">All {k}s</option>
+              {[...new Set(data.runs.flatMap((r) => (r[k] ? [r[k]] : [])))].map((s) => (
+                <option key={s}>{s}</option>
+              ))}
+            </select>
+          </label>
+        ))}
         <label>
           <CalendarDays />
           <select aria-label="Date range" value={days} onChange={(e) => range(+e.target.value)}>
             {[7, 30, 90].map((n) => (
-              <option value={n} key={n}>
+              <option key={n} value={n}>
                 Last {n} days
               </option>
             ))}
           </select>
         </label>
       </div>
-      <div className="tabs">
-        {metrics.map(([name], i) => (
-          <button className={i === tab ? "active" : ""} onClick={() => select(i)} key={name}>
-            {name}
-          </button>
+      {(!Number.isFinite(coverage) || coverage > +dates[0]) && (
+        <p>
+          Partial history ·{" "}
+          {data.meta.coverageStart
+            ? "coverage begins " + date(new Date(coverage))
+            : "coverage start unknown"}
+        </p>
+      )}
+      <div className="figures">
+        {stats.map((stat) => (
+          <section key={stat[0]}>
+            <b>{stat[0]}</b>
+            <h2>{fmt(value(rows, stat), stat[2])}</h2>
+            <small>
+              {rows.filter((r) => stat[1](r) != null).length} of {rows.length} PRs tracked
+            </small>
+          </section>
         ))}
       </div>
-      <section className="chart">
-        <small>{label}</small>
-        <h2>{fmt(summarize(rows))}</h2>
-        {rows.some((r) => measure(r) != null) && (
-          <>
-            <code>{fmt(max)} peak</code>
-            <div className="bars">
-              {values.map((v, i) => (
-                <div
-                  key={dates[i]}
-                  title={dates[i] + " · " + fmt(v)}
-                  aria-label={dates[i] + " · " + fmt(v)}
-                  style={{ height: v == null ? 0 : Math.max(1, (100 * v) / (max || 1)) + "%" }}
-                />
-              ))}
-            </div>
-            <div className="axis">
-              <code>{dates[0]}</code>
-              <code>{dates.at(-1)}</code>
-            </div>
-          </>
-        )}
-        <p>
-          {rows.filter((r) => measure(r) != null).length} of {rows.length} recent merges with data ·
-          UTC
-        </p>
-      </section>
-      <small>Recent merges</small>
-      {rows.map((r) => (
-        <a className="row" key={r.id} href={"#run/" + r.id}>
-          <code>{r.merged?.slice(5, 10)}</code>
-          <b className="space">{r.title}</b>
-          <code>{fmt(summarize([r]))}</code>
-        </a>
-      ))}
-    </>
-  );
-}
-export function Blueprint({ data }: { data: Frame }) {
-  const { stages, edges } = data.meta;
-  const [zoom, set] = useState(1);
-  const [pos, move] = useState({ x: 0, y: 0 });
-  const drag = useRef({ x: 0, y: 0 });
-  const scale = (d: number) => set((z) => Math.max(0.45, Math.min(2, z + d)));
-  const points = new Map(stages.map((s, i) => [s, { y: 56 + 88 * i }]));
-  return (
-    <>
-      <div className="heading">
-        <h1>Blueprint</h1>
-        <div className="space" />
-        <button title="Zoom out" onClick={() => scale(-0.1)}>
-          <Minus />
-        </button>
-        <code>{Math.round(zoom * 100)}%</code>
-        <button title="Zoom in" onClick={() => scale(0.1)}>
-          <Plus />
-        </button>
-        <button
-          title="Reset view"
-          onClick={() => {
-            set(1);
-            move({ x: 0, y: 0 });
-          }}
-        >
-          <Maximize />
-        </button>
-      </div>
-      <div
-        className="canvas"
-        onWheel={(e) => scale(e.deltaY > 0 ? -0.1 : 0.1)}
-        onPointerDown={(e) => {
-          drag.current = { x: e.clientX - pos.x, y: e.clientY - pos.y };
-          e.currentTarget.setPointerCapture(e.pointerId);
-        }}
-        onPointerMove={(e) => {
-          if (e.currentTarget.hasPointerCapture(e.pointerId))
-            move({ x: e.clientX - drag.current.x, y: e.clientY - drag.current.y });
-        }}
-      >
-        <svg
-          width="320"
-          style={{
-            height: stages.length * 88 + 60,
-            transform: "translate(" + pos.x + "px," + pos.y + "px) scale(" + zoom + ")",
-          }}
-        >
-          <defs>
-            <marker
-              id="arrow"
-              viewBox="0 0 10 10"
-              refX="9"
-              refY="5"
-              markerWidth="6"
-              markerHeight="6"
-              orient="auto"
-            >
-              <path d="M0 0L10 5L0 10Z" fill="currentColor" />
-            </marker>
-          </defs>
-          {edges.map(([a, b]) => {
-            const from = points.get(a)!,
-              to = points.get(b)!;
-            const adjacent = to.y - from.y === 88;
-            const side = to.y > from.y ? 1 : -1;
-            const x = 160 + side * 91;
-            const bend = x + side * (26 + Math.abs(to.y - from.y) / 10);
+      {tab === 3 && !rows.some((r) => r.scores) ? (
+        <p>No scored merges for these filters. Open a run to grade it.</p>
+      ) : (
+        <div className="plots">
+          {stats.slice(0, 3).map((stat) => (
+            <Trend key={stat[0]} stat={stat} groups={groups} dates={dates} coverage={coverage} />
+          ))}
+          {(["lane", "model"] as const).map((k) => {
+            const parts = [...new Set(rows.map((r) => r[k]))]
+              .map((name) => ({
+                name,
+                v: value(
+                  rows.filter((r) => r[k] === name),
+                  stats[0],
+                ),
+              }))
+              .sort((a, b) => (b.v ?? 0) - (a.v ?? 0));
             return (
-              <path
-                key={a + b}
-                d={
-                  adjacent
-                    ? `M160 ${from.y + 24}v40`
-                    : `M${x} ${from.y} C${bend} ${from.y} ${bend} ${to.y} ${x} ${to.y}`
-                }
-                stroke="currentColor"
-                strokeWidth="1.5"
-                fill="none"
-                markerEnd="url(#arrow)"
-              />
+              <section key={k}>
+                <b>
+                  {stats[0][0]} by {k}
+                </b>
+                {parts.map(({ name, v }) => (
+                  <div key={name ?? ""} className="breakdown">
+                    <span>{name || "Not tracked"}</span>
+                    <code>{fmt(v, stats[0][2])}</code>
+                    <i style={{ width: (100 * (v ?? 0)) / (parts[0].v || 1) + "%" }} />
+                  </div>
+                ))}
+              </section>
             );
           })}
-          {[...points].map(([s, { y }]) => (
-            <g key={s} transform={"translate(69 " + (y - 24) + ")"}>
-              <rect width="182" height="48" rx="8" />
-              <text x="14" y="29">
-                {s}
-              </text>
-              <text className="count" textAnchor="end" x="166" y="29">
-                {data.runs.filter((r) => r.stage === s).length}
-              </text>
-            </g>
-          ))}
-        </svg>
-      </div>
-      <small>Transitions · {edges.length}</small>
-      <div className="edges">
-        {edges.map(([a, b]) => (
-          <code key={a + b}>
-            {a} → {b}
-          </code>
-        ))}
-      </div>
-    </>
+        </div>
+      )}
+      <small>Merged PRs</small>
+      {rows.reverse().map((r) => (
+        <a className="row" key={r.id} href={r.historyOnly ? r.pr : "#run/" + r.id}>
+          <code>{date(new Date(r.merged!))}</code>
+          <b className="space">{r.title}</b>
+          <code>{fmt(stats[0][1](r), stats[0][2])}</code>
+        </a>
+      ))}
+    </div>
   );
 }

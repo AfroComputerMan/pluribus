@@ -5,9 +5,10 @@ import { frame, apply, type Frame } from "../../packages/protocol";
 import { sample } from "./sample";
 test("pair once, replay changes and removals across a drop, replace a foreign cursor", async () => {
   const db = new Database(":memory:");
-  const app = start(db, 0);
+  let app = start(db, 0);
+  expect(app.server.hostname).toBe("127.0.0.1");
   try {
-    const url = app.server.url.origin;
+    let url = app.server.url.origin;
     const read = (key: string, since?: { log: string; seq: number }, origin = url) =>
       new Promise<Frame>((resolve, reject) => {
         const ws: WebSocket = Reflect.construct(WebSocket, [
@@ -23,6 +24,9 @@ test("pair once, replay changes and removals across a drop, replace a foreign cu
         ws.onerror = () => reject(Error("upgrade refused"));
       });
     app.publish(sample(0));
+    expect(
+      (await read(app.pair(), undefined, "http://localhost:" + app.server.port)).runs.length,
+    ).toBeGreaterThan(0);
     await expect(read("bad", undefined, "https://example.org")).rejects.toThrow();
     await expect(read("")).rejects.toThrow("4401");
     const code = app.pair();
@@ -44,6 +48,7 @@ test("pair once, replay changes and removals across a drop, replace a foreign cu
     expect((await read(token, { seq: delta.seq, log })).runs).toEqual([]);
     expect((await read(token, { seq, log: "other" })).reset).toBe(true);
     for (let i = 0; i < 102; i++) app.publish(sample(i));
+    expect(db.query("SELECT COUNT(*) n FROM events WHERE page='runs'").get()).toEqual({ n: 100 });
     expect((await read(token, { seq, log })).reset).toBe(true);
     const second = await read(app.pair());
     db.run(
@@ -51,6 +56,12 @@ test("pair once, replay changes and removals across a drop, replace a foreign cu
     );
     await expect(read(second.token!)).rejects.toThrow("4401");
     const other = await read(app.pair());
+    await app.server.stop(true);
+    app = start(db, 0);
+    url = app.server.url.origin;
+    const offline = await read(token);
+    expect(offline.meta.warning).toContain("offline");
+    expect(offline.runs.length).toBe(9);
     app.revoke(token);
     expect((await read(other.token!)).log).toBe(log);
     await expect(read(token)).rejects.toThrow("4401");

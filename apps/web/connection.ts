@@ -1,14 +1,7 @@
 import { frame, apply, type Frame } from "../../packages/protocol";
 export function endpoint(address: string) {
   const url = new URL(address);
-  if (
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    url.pathname !== "/"
-  )
-    throw Error();
+  if (url.username || url.password || url.search || url.hash || url.pathname !== "/") throw Error();
   if (["https:", "wss:"].includes(url.protocol)) url.protocol = "wss:";
   else if (
     ["http:", "ws:"].includes(url.protocol) &&
@@ -18,21 +11,30 @@ export function endpoint(address: string) {
   else throw Error();
   return url.origin + "/socket";
 }
-export function connect(
-  update: (view: Frame | undefined, status: string) => void,
-) {
+export const defaultAddress = () =>
+  localStorage.address || process.env.SERVER_URL || location.origin;
+export function connect(update: (view: Frame | undefined, status: string) => void) {
   let socket: WebSocket | undefined,
     retry = 0,
     timer = 0;
   let page = "",
     view: Frame | undefined;
-  let address = localStorage.address || location.origin;
+  let address = defaultAddress();
   let key = localStorage.credential;
-  function subscribe() {
+  let pairing = false;
+  function subscribe(action?: { revoke?: number; grade?: string; ping?: number }) {
     if (socket?.readyState === 1)
       socket.send(
         JSON.stringify({
           v: 1,
+          device: [
+            navigator.platform,
+            navigator.userAgent.match(/(Firefox|Edg|Chrome|Version)\/[\d.]+/)?.[0],
+          ]
+            .filter(Boolean)
+            .join(" · ")
+            .slice(0, 100),
+          ...action,
           page,
           key,
           since: view && { log: view.log, seq: view.seq },
@@ -54,7 +56,7 @@ export function connect(
       return update(undefined, "Use HTTPS or a loopback address.");
     }
     socket = ws;
-    ws.onopen = subscribe;
+    ws.onopen = () => subscribe();
     ws.onmessage = (e) => {
       if (socket !== ws) return;
       let data;
@@ -63,6 +65,7 @@ export function connect(
       } catch {
         return ws.close(4400);
       }
+      pairing = false;
       if (data.token) {
         key = localStorage.credential = data.token;
         localStorage.address = address;
@@ -83,30 +86,28 @@ export function connect(
         view = undefined;
         return update(
           undefined,
-          e.code === 4401
-            ? "Code refused or expired. Pair again."
-            : "Incompatible server version.",
+          e.code === 4401 ? "Code refused or expired. Pair again." : "Incompatible server version.",
         );
       }
       update(view, "Disconnected · Reconnecting…");
-      timer = window.setTimeout(
-        open,
-        Math.min(20000, 500 * 2 ** retry++) + Math.random() * 400,
-      );
+      timer = window.setTimeout(open, Math.min(20000, 500 * 2 ** retry++) + Math.random() * 400);
     };
   }
   return {
+    action: subscribe,
     visit(next: string) {
       if (next === page) return;
       page = next;
       view = undefined;
       update(undefined, key ? "Connecting…" : "");
-      if (socket) subscribe();
-      else open();
+      if (socket) {
+        if (!pairing) subscribe();
+      } else open();
     },
     pair(url: string, code: string) {
       address = url;
       key = code;
+      pairing = true;
       view = undefined;
       update(undefined, "Connecting…");
       open();
