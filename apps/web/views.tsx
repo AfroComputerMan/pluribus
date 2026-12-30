@@ -1,17 +1,17 @@
+import { date } from "./date";
 import "./metrics.css";
 import { useState } from "react";
 import { CalendarDays, ListFilter } from "lucide-react";
 import type { Frame, Run } from "../../packages/protocol";
 
-const date = (d: Date) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 const localDay = (s: string) => new Date(s).toDateString();
-const fmt = (v?: number, unit = "") =>
+const fmt = (v?: number, unit = "", axis = false) =>
   v == null
     ? "Not tracked"
     : (unit === "$" ? "$" : "") +
       v.toLocaleString("en", {
         maximumFractionDigits: 2,
-        minimumFractionDigits: unit === "$" ? 2 : 0,
+        minimumFractionDigits: unit === "$" && !axis ? 2 : 0,
       }) +
       (unit === "$" ? "" : unit);
 type Stat = [string, (r: Run) => number | undefined, string?, ("mean" | "sum")?];
@@ -35,7 +35,9 @@ function Trend({
   const values = groups.map((g, i) =>
     g.length ? value(g, stat) : +dates[i] >= coverage && stat[3] !== "mean" ? 0 : undefined,
   );
-  const max = Math.max(1, ...values.map((n) => n ?? 0));
+  const peak = Math.max(1, ...values.map((n) => n ?? 0));
+  const step = Math.max(2, 10 ** Math.floor(Math.log10(peak)));
+  const max = Math.ceil(peak / step) * step;
   const width = 600 / values.length;
   const point = (v: number, i: number) => [width * (i + 0.5), 135 - (130 * v) / max].join(",");
   const pieces: string[][] = [];
@@ -48,14 +50,14 @@ function Trend({
     <section className="plot">
       <b>{stat[0]}</b>
       <small>
-        {active != null
+        {active != null && dates[active]
           ? date(dates[active]) + " · " + fmt(values[active], stat[2])
           : fmt(value(groups.flat(), stat), stat[2])}
       </small>
       <div className="curve">
         <div className="ticks">
           {[max, max / 2, 0].map((v) => (
-            <code key={v}>{fmt(v, stat[2])}</code>
+            <code key={v}>{fmt(v, stat[2], true)}</code>
           ))}
         </div>
         <div className="space">
@@ -93,11 +95,12 @@ function Trend({
               <g key={i} onPointerMove={() => set(i)} onClick={() => set(i)}>
                 {v != null &&
                   (i === active || (values[i - 1] == null && values[i + 1] == null)) && (
-                    <circle
-                      cx={width * (i + 0.5)}
-                      cy={135 - (130 * v) / max}
-                      r={3}
-                      fill="currentColor"
+                    <path
+                      d={`M${point(v, i)}h0`}
+                      vectorEffect="non-scaling-stroke"
+                      stroke="currentColor"
+                      strokeLinecap="round"
+                      strokeWidth={6}
                     />
                   )}
                 <rect
@@ -218,9 +221,7 @@ export function Metrics({ data }: { data: Frame }) {
       {(!Number.isFinite(coverage) || coverage > +dates[0]) && (
         <p>
           Partial history ·{" "}
-          {data.meta.coverageStart
-            ? "coverage begins " + date(new Date(coverage))
-            : "coverage start unknown"}
+          {data.meta.coverageStart ? "coverage begins " + date(coverage) : "coverage start unknown"}
         </p>
       )}
       <div className="figures">
@@ -271,7 +272,7 @@ export function Metrics({ data }: { data: Frame }) {
       <small>Merged PRs</small>
       {rows.reverse().map((r) => (
         <a className="row" key={r.id} href={r.historyOnly ? r.pr : "#run/" + r.id}>
-          <code>{date(new Date(r.merged!))}</code>
+          <code>{date(r.merged!)}</code>
           <b className="space">{r.title}</b>
           <code>{fmt(stats[0][1](r), stats[0][2])}</code>
         </a>

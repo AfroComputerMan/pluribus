@@ -35,6 +35,8 @@ test("an empty or failed source keeps the last handover and warns", async () => 
   expect(snapshot.runs[0]).toMatchObject({
     waiting: "My pick: Blue",
     waitingSince: "2026-01-01T00:00:00Z",
+    note: "Which color?\n**My pick:** Blue",
+    noteAt: "2026-01-01T00:00:00Z",
     issue: "https://github.com/sample/example/issues/4",
   });
   expect(snapshot.runs[1]?.parked).toBe(true);
@@ -71,7 +73,23 @@ test("an unpriced worker keeps the merge, without reporting partial spend", asyn
           number: 6,
           headRefName: "issue-5-sample",
           mergedAt: "2026-01-01T09:30:00Z",
-          comments: { nodes: [{ createdAt: "2026-01-01T09:00:00Z", body: "VERDICT: APPROVE" }] },
+          commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
+          comments: {
+            nodes: [
+              { createdAt: "2026-01-01T09:00:00Z", body: "VERDICT: APPROVE" },
+              {
+                createdAt: "2026-01-01T09:02:00Z",
+                body: "All changes applied.",
+                author: { login: "sample-factory-agent" },
+              },
+              {
+                createdAt: "2026-01-01T09:05:00Z",
+                body: "<!-- factory:assumptions -->",
+                author: { login: "sample-factory-agent" },
+              },
+              { createdAt: "2026-01-01T09:06:00Z", body: "Thanks", author: { login: "reader" } },
+            ],
+          },
           body: '<!-- agent-run {"agents":[{"name":"main","costUsd":1,"turns":8,"models":["sample-model"]},{"name":"review"}]} -->',
         },
       ],
@@ -102,6 +120,11 @@ test("an unpriced worker keeps the merge, without reporting partial spend", asyn
     rounds: 1,
     cost: undefined,
     pr: "https://github.com/sample/example/pull/6",
+    checks: "https://github.com/sample/example/pull/6/checks",
+    ci: "SUCCESS",
+    branch: "issue-5-sample",
+    note: "All changes applied.",
+    noteAt: "2026-01-01T09:02:00Z",
   });
   expect(result.runs[0]?.events[1]).toMatchObject({ stage: "Review", duration: 1800 });
   expect(result.runs[0]?.events[0]?.text).toBe("An agent claimed the issue.");
@@ -122,7 +145,10 @@ test("merged details keep request, verdicts and thread messages without fetching
   let reads = 0;
   const read = async (tool: string) => {
     reads++;
-    if (tool === "t3") return JSON.stringify({ messages: [{ role: "assistant", text: "Done" }] });
+    if (tool === "t3")
+      return JSON.stringify({
+        messages: [{ role: "assistant", text: "Done", timestamp: "2026-01-01T09:30:00Z" }],
+      });
     return JSON.stringify({
       data: {
         repository: {
@@ -136,6 +162,7 @@ test("merged details keep request, verdicts and thread messages without fetching
   };
   const first = await detail("sample", db, run, read);
   expect(first.events.map((e) => e.text)).toEqual(["Request", "VERDICT: APPROVE", "Done"]);
+  expect(first.events.at(-1)?.at).toBe("2026-01-01T09:30:00Z");
   expect(await detail("sample", db, run, read)).toEqual(first);
   expect(reads).toBe(2);
 });

@@ -1,3 +1,4 @@
+import { dateTime } from "./date";
 import { useState } from "react";
 import {
   Search,
@@ -17,7 +18,7 @@ export function age(iso?: string) {
   if (!iso) return "Not tracked";
   const mins = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 60000));
   return mins < 1
-    ? "Just now"
+    ? "just now"
     : mins < 60
       ? mins + "m ago"
       : mins < 1440
@@ -69,7 +70,7 @@ export function List({ data }: { data: Frame }) {
         <code>#{r.id.split("-")[0]}</code>
         {r.pr && <span className="badge">PR {r.pr.split("/").pop()}</span>}
         <span>{r.stage}</span>
-        <time title={at && new Date(at).toLocaleString()}>{age(at)}</time>
+        <time title={at && dateTime(at)}>{age(at)}</time>
       </a>
     );
   }

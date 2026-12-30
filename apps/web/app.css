@@ -332,7 +332,7 @@ p {
   left: 26px;
   border-left: 1px solid var(--line);
 }
-.event strong,
+.event > strong,
 .event p {
   margin-bottom: 7px;
 }
@@ -568,8 +568,39 @@ article > details > summary {
   overflow-wrap: anywhere;
   line-height: 1.65;
 }
-.event p.prose {
+.message-body p {
   color: var(--fg);
+}
+.message-body {
+  font-size: 13px;
+  line-height: 1.65;
+}
+.message-body :is(strong, a) {
+  display: inline;
+  padding: 0;
+}
+.message-body a {
+  text-decoration: underline;
+}
+.message-body code {
+  background: var(--on);
+  color: var(--fg);
+  white-space: pre-wrap;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+.message-body pre {
+  white-space: pre-wrap;
+  background: var(--side);
+  border-radius: 6px;
+  padding: 10px;
+}
+.message-body pre code {
+  background: none;
+  padding: 0;
+}
+.message-body :is(ul, ol) {
+  padding-left: 1.5em;
 }
 .detail section {
   min-width: 0;
@@ -653,4 +684,68 @@ dialog p,
 }
 dialog a {
   color: var(--gold);
+}
+.answer {
+  margin-top: 18px;
+  padding: 18px;
+  border: 1px solid var(--gold);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.answer label {
+  display: grid;
+  border: 0;
+  padding: 12px 0;
+}
+.answer textarea {
+  font: inherit;
+  font-size: 16px;
+  padding: 10px;
+  min-width: 0;
+  width: 100%;
+  background: var(--card);
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.answer .message-body {
+  margin: 14px 0;
+}
+.answer button,
+.answer > a {
+  display: inline-flex;
+}
+aside b {
+  overflow-wrap: anywhere;
+  min-width: 0;
+  text-align: right;
+}
+.gallery > div {
+  display: flex;
+  overflow: auto;
+  gap: 10px;
+  scroll-snap-type: x proximity;
+}
+.gallery > div button {
+  padding: 4px;
+  scroll-snap-align: start;
+  background: var(--side);
+  border: 1px solid var(--line);
+}
+.gallery img {
+  object-fit: contain;
+  display: block;
+  width: 128px;
+  height: 142px;
+}
+.gallery dialog {
+  width: fit-content;
+  padding: 10px;
+  max-width: 96vw;
+}
+.gallery dialog img {
+  width: auto;
+  height: auto;
+  max-width: 88vw;
+  max-height: 78dvh;
 }

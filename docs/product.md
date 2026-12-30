@@ -1,6 +1,6 @@
 # Pluribus Factory: the product
 
-Open Home to see the questions that need an answer. A parked issue without a question stays in its own group. Open a run for its request, stages, decisions and links. Reply on GitHub or steer the agent in T3 Code. New run opens a draft issue for the user to submit.
+Open Home to see the questions that need an answer. A parked issue without a question stays in its own group. Open a run for its request, stages, decisions and links. Draft an answer on the run, post it on GitHub or steer the agent in T3 Code. Create projects on Home and track tasks and progress on the board. GitHub issue creation is opt-in per project.
 
 The existing factory continues to pick up work, run agents and merge changes. Pluribus reads the results. It can also show an invented sample factory. Install the same web app on a phone or desktop from [one private HTTPS address](hosting.md).
 

@@ -5,6 +5,8 @@ on `127.0.0.1:4310`. [Tailscale Serve](https://tailscale.com/docs/reference/tail
 terminates HTTPS on a dedicated port and forwards both the web app and its
 WebSocket. This keeps the machine's existing HTTPS root available to its owner.
 
+For a container without systemd, use the [dedicated userspace node](#container-without-systemd) below instead of the host instructions.
+
 ## Check the host
 
 Use a host with a systemd user manager, Bun 1.5, Git, curl, jq and an enrolled
@@ -156,7 +158,70 @@ systemctl --user daemon-reload
 Only if this install enabled lingering and no other service relies on it,
 undo that change with `sudo loginctl disable-linger "$USER"`.
 
-## Preview in a container without systemd
+## Container without systemd
+
+### Restart an existing installation
+
+Run from the same reviewed checkout as the running web app. Keep the
+private `~/.local/share/pluribus` directory on persistent storage. It contains
+the userspace node identity, Serve state, web PID, logs, pairing files and
+database. Keep credentials out of this repo and the environment file.
+
+Save these four literal, unquoted lines in
+`~/.local/share/pluribus/config/service.env`, replacing the example values.
+Use absolute paths, the dedicated node's HTTPS origin without a trailing
+slash and the same loopback port as its existing Serve mapping.
+
+```ini
+PORT=4310
+CLIENT_ORIGIN=https://device.example
+FACTORY_PATH=/path/to/checkout/factory
+DEFINITION_PATH=/path/to/external/definition
+```
+
+```sh
+chmod 600 "$HOME/.local/share/pluribus/config/service.env"
+bun install --frozen-lockfile
+deploy/restart.sh
+```
+
+For custom connectors, optionally set `CONNECTOR_DIR` in the same file to
+the absolute path of a separate, writable definition directory outside the
+project checkout. Keep this directory private.
+
+The [restart script](../deploy/restart.sh) needs Linux procfs, Python 3 with
+pidfd support, Bash, flock, setsid, nohup, jq, curl, Bun and the Tailscale
+binaries. It reuses the dedicated daemon or starts it from saved state if
+absent. It checks the saved DNS name and HTTPS route before replacing the
+web process. It does not set up new routes or change the host daemon. A
+successful restart checks the manifest on loopback. Confirm that the installed
+app reconnects on the tailnet. Run the command again after a container restart
+or code update. There is no automatic startup or crash supervisor.
+
+If the script rejects a PID, inspect `web.pid` against the running processes.
+Only after confirming the original web process is gone, move the stale PID
+file aside. For a node or route error, inspect the dedicated socket with the
+status commands below. Check `web.log` and `tailscale/daemon.log` privately.
+To roll back code, restore the previous reviewed revision in the same
+checkout and repeat the install and restart commands. Leave the live node
+state in place.
+
+### Optional automatic startup
+
+The smallest startup integration is one command in the container manager's
+post-start hook. Run it as the same user after the persistent home, checkout
+and network are available. Use the absolute path to this checkout. Leave
+the existing entrypoint and other services alone.
+
+```sh
+/path/to/checkout/deploy/restart.sh
+```
+
+This hook is an operator setting and is off by default. Remove that one command
+to disable it again. A process started with `nohup` alone cannot survive a
+container restart.
+
+### First enrolment only
 
 Use a separate userspace node if the host daemon is unavailable. This
 example assumes an unused loopback port and a new node with no Serve routes.

@@ -1,18 +1,20 @@
 import { useState } from "react";
 import {
+  Cpu,
   Boxes,
   Bot,
   Clock,
   FileCode,
   Monitor,
-  Plug,
   Gauge,
   Target,
   Trash2,
   Plus,
 } from "lucide-react";
-import { siGithub, siClaude, siModelcontextprotocol } from "simple-icons";
-import type { Frame, Run } from "../../packages/protocol";
+import { siGithub, siAnthropic, siModelcontextprotocol } from "simple-icons";
+import { ProjectSettings } from "./projects";
+import { dateTime, retroTitle } from "./date";
+import type { Action, Frame, Run } from "../../packages/protocol";
 
 export function Scores({ run }: { run: Run }) {
   return run.scores?.map((s) => (
@@ -25,58 +27,9 @@ export function Scores({ run }: { run: Run }) {
     </section>
   ));
 }
-type Connector = { name: string; url: string; kind: "MCP" | "Custom" };
-function Connectors({ data }: { data: Frame }) {
-  const key = data.log + "connectors";
-  const [custom, change] = useState<Connector[]>(() =>
-    JSON.parse(localStorage.getItem(key) || "[]"),
-  );
-  const [status, set] = useState<Record<string, string>>({});
+type Controls = { data: Frame; action: (a: Action) => void };
+function Connectors({ data, action }: Controls) {
   const [adding, show] = useState(false);
-  function save(next: Connector[]) {
-    localStorage.setItem(key, JSON.stringify(next));
-    change(next);
-  }
-  async function check(c: Connector) {
-    const mark = (s: string) => set((old) => ({ ...old, [c.url]: s }));
-    mark("Checking…");
-    try {
-      const res = await fetch(c.url, {
-        method: c.kind === "MCP" ? "POST" : "HEAD",
-        credentials: "omit",
-        redirect: "error",
-        signal: AbortSignal.timeout(8000),
-        ...(c.kind === "MCP"
-          ? {
-              headers: {
-                "Content-Type": "application/json",
-                Accept: "application/json, text/event-stream",
-              },
-              body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
-            }
-          : {}),
-      });
-      if (!res.ok) return mark("HTTP " + res.status);
-      if (c.kind === "MCP" && !(await res.json()).result) return mark("No ping result");
-      mark("Reachable");
-    } catch {
-      mark("Unavailable or blocked by browser");
-    }
-  }
-  const builtins = [
-    {
-      name: "GitHub",
-      logo: siGithub,
-      detail: data.meta.newIssue ? "Issues and pull requests · Read only" : "Sample factory",
-    },
-    { name: "T3 Code", logo: null, detail: "Open agent threads" },
-    { name: "Claude", logo: siClaude, detail: "Manual transcript grading" },
-    {
-      name: "Model Context Protocol",
-      logo: siModelcontextprotocol,
-      detail: "Add an HTTP endpoint to check its availability",
-    },
-  ];
   return (
     <>
       <div className="heading">
@@ -93,39 +46,13 @@ function Connectors({ data }: { data: Frame }) {
           onSubmit={(e) => {
             e.preventDefault();
             const f = e.currentTarget;
-            const input = f.elements.namedItem("url") as HTMLInputElement;
-            const url = new URL(input.value);
-            if (
-              url.protocol !== "https:" ||
-              url.username ||
-              url.password ||
-              url.search ||
-              url.hash ||
-              custom.some((c) => c.url === url.href)
-            ) {
-              input.setCustomValidity(
-                "Use a unique HTTPS endpoint without credentials, query or fragment.",
-              );
-              input.reportValidity();
-              return;
-            }
-            save([
-              ...custom,
-              { name: f.titleField.value.trim(), url: url.href, kind: f.kind.value },
-            ]);
+            action({ add: { name: f.titleField.value.trim(), url: f.url.value.trim() } });
             show(false);
           }}
         >
           <label>
             Name
-            <input name="titleField" required maxLength={60} />
-          </label>
-          <label>
-            Type
-            <select name="kind">
-              <option>MCP</option>
-              <option>Custom</option>
-            </select>
+            <input name="titleField" required pattern="[a-zA-Z0-9_].*" maxLength={60} />
           </label>
           <label>
             Endpoint without secrets
@@ -134,62 +61,57 @@ function Connectors({ data }: { data: Frame }) {
               placeholder="https://"
               name="url"
               required
-              onChange={(e) => e.target.setCustomValidity("")}
+              maxLength={1500}
+              pattern="https://.+"
             />
           </label>
-          <button className="primary">Save on this device</button>
+          <button className="primary">Save on server</button>
         </form>
       )}
+      <p>Custom endpoints are shared across devices. Factory agents do not use them yet.</p>
+      {!data.integrations && <p>Connector configuration unavailable.</p>}
+      {data.error && <p role="alert">{data.error}</p>}
       <div className="tiles">
-        {builtins.map(({ name, logo, detail }) => (
-          <section key={name}>
-            <strong>
-              {logo ? (
-                <svg viewBox="0 0 24 24">
-                  <path d={logo.path} fill="currentColor" />
-                </svg>
-              ) : (
-                <Boxes />
+        {data.integrations?.map(({ name, state, custom }) => {
+          const logo =
+            name === "GitHub"
+              ? siGithub
+              : name === "Anthropic"
+                ? siAnthropic
+                : siModelcontextprotocol;
+          return (
+            <section key={name}>
+              <strong>
+                {name === "OpenAI" ? (
+                  <Cpu />
+                ) : name === "T3 Code" ? (
+                  <Boxes />
+                ) : (
+                  <svg viewBox="0 0 24 24">
+                    <path d={logo.path} fill="currentColor" />
+                  </svg>
+                )}
+                {name}
+              </strong>
+              <p role="status">{state}</p>
+              {custom && (
+                <>
+                  <button onClick={() => action({ check: name })}>Check connection</button>
+                  <button
+                    title="Remove connector"
+                    onClick={() => {
+                      if (confirm("Remove " + name + " from this server?"))
+                        action({ remove: name });
+                    }}
+                  >
+                    <Trash2 />
+                  </button>
+                </>
               )}
-              {name}
-            </strong>
-            <p>{detail}</p>
-          </section>
-        ))}
+            </section>
+          );
+        })}
       </div>
-      {data.meta.definition?.connectors?.map((c, i) => (
-        <div key={i} className="row">
-          <svg viewBox="0 0 24 24">
-            <path d={siModelcontextprotocol.path} fill="currentColor" />
-          </svg>
-          <div className="space">
-            <b>{c.name}</b>
-            <p>{c.description}</p>
-          </div>
-          <span>MCP · {c.detail}</span>
-        </div>
-      ))}
-      <small>On this device</small>
-      {!custom.length && <p>No custom endpoints yet.</p>}
-      {custom.map((c) => (
-        <div className="row" key={c.url}>
-          <Plug />
-          <div className="space">
-            <b>{c.name}</b>
-            <p>
-              {c.kind} · {new URL(c.url).hostname}
-            </p>
-            <span role="status">{status[c.url]}</span>
-          </div>
-          <button onClick={() => check(c)}>Check connection</button>
-          <button
-            title="Remove connector"
-            onClick={() => save(custom.filter((x) => x.url !== c.url))}
-          >
-            <Trash2 />
-          </button>
-        </div>
-      ))}
     </>
   );
 }
@@ -198,14 +120,14 @@ export function Extra({
   data,
   name,
   revoke,
-}: {
-  data: Frame;
+  action,
+}: Controls & {
   name: string;
   revoke: (id: number) => void;
 }) {
   const { page, meta, runs } = data;
   const def = meta.definition;
-  if (page === "connectors") return <Connectors data={data} />;
+  if (page === "connectors") return <Connectors data={data} action={action} />;
   const entries =
     page === "workers"
       ? def?.workers
@@ -231,13 +153,11 @@ export function Extra({
         {entries && <code>{entries.length}</code>}
       </div>
       {def?.warning && <div className="notice">{def.warning}</div>}
-      {page === "self-improvement" ? (
+      {page.startsWith("self-improvement") ? (
         meta.proposals?.length ? (
           meta.proposals.map((r, i) => (
-            <details key={i}>
-              <summary>
-                {r.title} · {new Date(r.at).toLocaleDateString()}
-              </summary>
+            <details key={i} open={page === "self-improvement/" + i}>
+              <summary>{retroTitle(r)}</summary>
               <p className="prose">{r.text}</p>
             </details>
           ))
@@ -292,14 +212,17 @@ export function Extra({
         ))}
       {page === "settings" && (
         <>
+          <ProjectSettings data={data} action={action} />
           <small>Paired devices</small>
           {data.devices?.map((d) => (
             <div className="row" key={d.id}>
               <Monitor />
               <div className="space">
-                {d.name} · #{d.id}
+                {d.name.startsWith("Win32 · Chrome") ? "Chrome on Windows" : d.name} · #{d.id}
                 {d.current ? " · This device" : ""}
-                <p>Expires {new Date(d.expires).toLocaleDateString()}</p>
+                <p>
+                  Last seen {d.seen ? dateTime(d.seen) : "unknown"} · Expires {dateTime(d.expires)}
+                </p>
               </div>
               <button
                 onClick={() => {

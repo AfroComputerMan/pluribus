@@ -1,3 +1,4 @@
+import { date } from "./date";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
@@ -22,9 +23,6 @@ import type { Frame, Run } from "../../packages/protocol";
 import "./blueprint.css";
 
 const colors = ["var(--sub)", "#429cf5", "#f58a28", "#e84b9b", "#a766ed", "#21aa96"];
-const date = (s: string) =>
-  new Date(s).toLocaleDateString(undefined, { day: "numeric", month: "short" });
-
 export function Blueprint({ data: { meta, runs } }: { data: Frame }) {
   const { stages, edges, coverageStart, mergedStage } = meta;
   const workers = meta.definition?.workers ?? [];
@@ -78,10 +76,11 @@ export function Blueprint({ data: { meta, runs } }: { data: Frame }) {
       Icon: i === 0 ? MessageSquarePlus : i === end ? CircleCheck : BoxSelect,
       color: i === end ? "var(--sub)" : colors[i % colors.length],
     };
-    y += height + (i === 0 ? 86 : i === end - 1 ? 92 : 26);
+    y += height + (i === 0 ? 86 : i === end - 1 ? 54 : 26);
     return node;
   });
-  const total = nodes[end].y + nodes[end].height;
+  const recap = nodes[end].y + nodes[end].height + 22;
+  const total = recap + 32;
   const fit = Math.min(1.22, size.width / 480, size.height / total);
   const selected = nodes.find((n) => n.name === filter);
   const links = (items: Run[]) =>
@@ -124,7 +123,7 @@ export function Blueprint({ data: { meta, runs } }: { data: Frame }) {
         >
           <div
             className="bp-container"
-            style={{ top: nodes[1].y - 33, bottom: nodes[end].height + 65 }}
+            style={{ top: nodes[1].y - 33, bottom: total - nodes[end].y + 27 }}
           >
             <b>
               <Box /> Delivery <span>{end - 1} nested stages</span>
@@ -159,7 +158,7 @@ export function Blueprint({ data: { meta, runs } }: { data: Frame }) {
               let d;
               if (i === 0) d = `M${x} ${base} c0 26 156 16 156 53`;
               else if (j === end)
-                d = `M422 ${from} H450 V${t.y - 76} Q450 ${t.y - 62} 436 ${t.y - 62} H160 Q146 ${t.y - 62} 146 ${t.y - 48}`;
+                d = `M422 ${from} H450 V${t.y - 26} Q450 ${t.y - 14} 436 ${t.y - 14} H160 Q146 ${t.y - 14} 146 ${t.y}`;
               else if (j === 0)
                 d = `M182 ${from} H116 V${nodes[0].height + 16} H68 V${nodes[0].height}`;
               else if (j === i + 1) d = `M${x} ${base} V${t.y}`;
@@ -175,15 +174,11 @@ export function Blueprint({ data: { meta, runs } }: { data: Frame }) {
                 />
               );
             })}
-            <path
-              d={`M146 ${nodes[end].y - 16}v16`}
-              stroke="currentColor"
-              markerEnd="url(#bp-head)"
-            />
+            <path d={`M146 ${recap - 22}v22`} stroke="currentColor" markerEnd="url(#bp-head)" />
           </svg>
-          <a className="bp-recap" href="#metrics" style={{ top: nodes[end].y - 48 }}>
+          <a className="bp-recap" href="#self-improvement" style={{ top: recap }}>
             <Box />
-            Recap <span>{period}</span>
+            Recap <span>Self-improvement ↗</span>
           </a>
           {nodes.map(({ x, y, height, items, name, Icon, color }) => (
             <div
@@ -266,13 +261,6 @@ export function Blueprint({ data: { meta, runs } }: { data: Frame }) {
                         Delivery
                       </b>
                     )}
-                    {i === end && (
-                      <a href="#metrics">
-                        <Box />
-                        Recap
-                        <ArrowUpRight />
-                      </a>
-                    )}
                     <button
                       className={i > 0 && i < end ? "bp-inner" : ""}
                       onClick={() => focus(name)}
@@ -286,6 +274,11 @@ export function Blueprint({ data: { meta, runs } }: { data: Frame }) {
                     </button>
                   </div>
                 ))}
+                <a href="#self-improvement">
+                  <Box />
+                  Recap
+                  <ArrowUpRight />
+                </a>
               </details>
               <details open>
                 <summary>
@@ -336,7 +329,7 @@ export function Blueprint({ data: { meta, runs } }: { data: Frame }) {
           <div>
             <button onClick={() => expand(!review)} aria-expanded={review}>
               <i className="bp-pixel" />
-              {waiting.length} {waiting.length === 1 ? "requires" : "require"} human review
+              {waiting.length} waiting on you
               {review ? <ChevronDown /> : <ChevronUp />}
             </button>
             <button title="Dismiss review bar" onClick={() => dismiss(waiting.length)}>

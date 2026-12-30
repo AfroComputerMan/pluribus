@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { run, type Factory, type Run } from "../../packages/protocol";
+import { taskType, run, type Factory, type Run } from "../../packages/protocol";
 
 const labels: Record<string, [string, string]> = {
   "needs-info": ["Needs info", "More information requested."],
@@ -20,13 +20,13 @@ const query = `query($owner:String!, $name:String!, $after:String, $backfill:Boo
 fragment work on Issue {
   number title updatedAt labels(first:20){nodes{name}}
   timelineItems(last:50,itemTypes:[LABELED_EVENT]){nodes{...on LabeledEvent{createdAt label{name}}}}
-  comments(last:50){nodes{createdAt body}}
+  comments(last:50){nodes{createdAt body author{login}}}
   closedByPullRequestsReferences(first:3,includeClosedPrs:true){nodes{
-    number headRefName mergedAt body comments(last:50){nodes{createdAt body}}
+    number state headRefName mergedAt commits(last:1){nodes{commit{statusCheckRollup{state}}}} body comments(last:50){nodes{createdAt body author{login}}}
   }}
 }`;
 
-type Note = { body: string; createdAt: string };
+type Note = { body: string; createdAt: string; author?: { login: string } | null };
 type Issue = {
   number: number;
   title: string;
@@ -38,6 +38,8 @@ type Issue = {
     nodes: {
       number: number;
       headRefName: string;
+      state: string;
+      commits?: { nodes: { commit: { statusCheckRollup: { state: string } | null } }[] };
       mergedAt: string | null;
       body: string;
       comments: { nodes: Note[] };
@@ -76,8 +78,8 @@ function runsFor(issue: Issue, closed: boolean, base: string): Run[] {
   const matching = prs.filter((p) =>
     p.headRefName.split("/").at(-1)?.startsWith(`issue-${number}-`),
   );
-  const own = matching[0] ?? prs[0];
-  const notes = [
+  const own = matching.find((p) => p.state === "OPEN") ?? matching[0] ?? prs[0];
+  const comments = [
     ...issue.comments.nodes,
     ...prs.flatMap((p) =>
       p.comments.nodes.filter((c) => {
@@ -85,9 +87,17 @@ function runsFor(issue: Issue, closed: boolean, base: string): Run[] {
         return owner ? owner === String(number) : p === own;
       }),
     ),
-  ]
-    .filter((c) => c.body.includes("<!-- factory:handover -->"))
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  ].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const notes = comments.filter((c) => c.body.includes("<!-- factory:handover -->"));
+  const plain = (c: Note) => c.body.replace(/<!--[\s\S]*?-->/g, "").trim();
+  const update = comments.findLast(
+    (c) =>
+      (c.author?.login.endsWith("-factory-agent") ||
+        c.body.includes("<!-- factory:handover -->") ||
+        /^VERDICT:/m.test(c.body)) &&
+      !/^(?:.+ answered in T3:|<!-- factory:(?:assumptions|evidence) -->)/.test(c.body) &&
+      plain(c),
+  );
   const waiting = held && notes.length > 0;
   const lines =
     notes
@@ -107,6 +117,7 @@ function runsFor(issue: Issue, closed: boolean, base: string): Run[] {
           ? "engineer"
           : undefined;
   return (closed ? matching.filter((p) => p.mergedAt) : [own]).map((p) => {
+    const pr = p ? `${base}/pull/${p.number}` : undefined;
     const merged = closed ? (p?.mergedAt ?? undefined) : undefined;
     const reviews = p?.comments.nodes.filter((c) => /^VERDICT:/m.test(c.body)) ?? [];
     const history = [...events];
@@ -160,6 +171,14 @@ function runsFor(issue: Issue, closed: boolean, base: string): Run[] {
       id: merged && p && p !== own ? `${number}-${p.number}` : String(number),
       title,
       stage: currentStage,
+      type:
+        tags.includes("design") || lane === "designer"
+          ? "Design"
+          : tags.includes("bug")
+            ? "Bug fix"
+            : tags.includes("feature")
+              ? "Feature"
+              : taskType(title),
       lane,
       model:
         Array.isArray(main?.models) && typeof main.models.at(-1) === "string"
@@ -171,7 +190,12 @@ function runsFor(issue: Issue, closed: boolean, base: string): Run[] {
       parked: held && !waiting,
       merged,
       issue: `${base}/issues/${number}`,
-      pr: p ? `${base}/pull/${p.number}` : undefined,
+      pr,
+      branch: p?.headRefName,
+      checks: pr && pr + "/checks",
+      ci: p?.commits?.nodes[0]?.commit.statusCheckRollup?.state,
+      note: update && plain(update).slice(0, 500),
+      noteAt: update?.createdAt,
       waiting: waiting ? (pick ?? stage) : undefined,
       events: timeline(history),
       cost: priced ? billed.reduce((v, a) => v + a.costUsd!, 0) : undefined,
@@ -277,7 +301,7 @@ export async function detail(path: string, db: Database, r: Run, read = command)
   const id = r.thread?.match(/^https:\/\/app\.t3\.codes\/threads\/[^/]+\/([\w%:-]+)$/)?.[1];
   const thread = id
     ? await cached<Run["events"]>(
-        "T3 " + id,
+        "T3 messages v2 " + id,
         ttl,
         async () => {
           const { messages, error } = JSON.parse(
@@ -292,18 +316,30 @@ export async function detail(path: string, db: Database, r: Run, read = command)
             ),
           );
           if (error) throw Error("Thread unavailable");
-          return messages
-            .filter(
-              (m: { role: string; text: string }) =>
-                ["user", "assistant"].includes(m.role) &&
-                typeof m.text === "string" &&
-                m.text.trim(),
+          type Message = {
+            role: string;
+            text: string;
+            timestamp?: string;
+            createdAt?: string;
+            updatedAt?: string;
+          };
+          return messages.flatMap((m: Message) => {
+            if (
+              !["user", "assistant"].includes(m.role) ||
+              typeof m.text !== "string" ||
+              !m.text.trim()
             )
-            .map((m: { role: string; text: string }) => ({
-              stage: "Thread",
-              role: m.role,
-              text: m.text,
-            }));
+              return [];
+            const date = m.timestamp ?? m.createdAt ?? m.updatedAt;
+            return [
+              {
+                stage: "Thread",
+                role: m.role,
+                text: m.text,
+                at: date && Number.isFinite(Date.parse(date)) ? date : undefined,
+              },
+            ];
+          });
         },
         [],
       )
@@ -457,7 +493,7 @@ export async function kira(
   }
   const latest = await cached(
     "GitHub",
-    300000,
+    60000,
     async (prior) => {
       const since = prior.updated
         ? new Date(Date.parse(prior.updated) - 300000).toISOString()

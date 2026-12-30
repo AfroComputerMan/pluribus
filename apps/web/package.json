@@ -8,6 +8,7 @@
     "lucide-react": "^0.563.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
+    "react-markdown": "10.1.0",
     "simple-icons": "^16.42.0"
   }
 }

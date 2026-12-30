@@ -1,7 +1,10 @@
 import { verdict, type Run } from "../../packages/protocol";
 
 export function verify(raw: string, transcript: string) {
-  const results = verdict.array().length(2).parse(JSON.parse(raw.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? raw));
+  const results = verdict
+    .array()
+    .length(2)
+    .parse(JSON.parse(raw.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? raw));
   if (
     results[0].scorer === results[1].scorer ||
     results.some((v) => !v.quote.trim() || !transcript.includes(v.quote))

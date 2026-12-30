@@ -1,3 +1,8 @@
+import { designImages } from "./design";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { projects } from "./projects";
+import { connectors } from "./connectors";
 import { grade } from "./grade";
 import { Database } from "bun:sqlite";
 import type { ServerWebSocket } from "bun";
@@ -5,6 +10,9 @@ import { factory, request, type Factory, type Frame, type Run } from "../../pack
 import { randomBytes, createHash } from "node:crypto";
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 type Client = {
+  error?: string;
+  lastTask?: number;
+  registration?: NonNullable<Frame["workspace"]>["registration"];
   hash: string;
   page: string;
   since?: { seq: number; log: string };
@@ -29,6 +37,9 @@ export function start(
   if (!db.query("SELECT id FROM identity").get())
     db.run("INSERT INTO identity VALUES (?)", [crypto.randomUUID()]);
   const { id: log } = db.query<{ id: string }, []>("SELECT id FROM identity").get()!;
+  const board = projects(db);
+  let integrations: Frame["integrations"];
+  db.run("CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY,text TEXT)");
   const clients = new Set<Socket>();
   function grant(pairing: number, ttl: number) {
     db.run("DELETE FROM access WHERE expires<=?", [Date.now()]);
@@ -37,6 +48,8 @@ export function start(
     return token;
   }
   db.run("CREATE TABLE IF NOT EXISTS devices(hash TEXT PRIMARY KEY,name TEXT)");
+  if (!db.query("SELECT 1 FROM pragma_table_info('devices') WHERE name='seen'").get())
+    db.run("ALTER TABLE devices ADD COLUMN seen INTEGER");
   db.run("CREATE TABLE IF NOT EXISTS grades(id TEXT PRIMARY KEY,data TEXT)");
   function revoke(hash: string | null) {
     db.run("DELETE FROM access WHERE ? IS NULL OR hash=?", [hash, hash]);
@@ -65,6 +78,25 @@ export function start(
   let grading: string | undefined;
   const loading = new Set<string>();
   const full = new Map<string, Run>();
+  const images = new Map<string, string[]>();
+  const rendering = new Set<string>();
+  const sessions = process.env.FACTORY_SESSIONS ?? join(homedir(), ".omp/factory-sessions");
+  async function gallery(page: string, index?: number) {
+    const r = current.get(page)?.runs[0];
+    if (!process.env.FACTORY_PATH || r?.type !== "Design") return;
+    if (index === undefined && rendering.has(page)) return;
+    if (index === undefined) rendering.add(page);
+    const files = await designImages(sessions, r.id, index).finally(() => {
+      if (index === undefined) rendering.delete(page);
+    });
+    if (current.get(page)?.runs[0]?.id !== r.id) return;
+    if (index !== undefined) return files[0];
+    if (JSON.stringify(files) !== JSON.stringify(images.get(page) ?? [])) {
+      if (files.some(Boolean)) images.set(page, files);
+      else images.delete(page);
+      for (const c of clients) if (c.data.page === page || c.data.page.startsWith("board")) sync(c);
+    }
+  }
   let source: Factory | undefined;
   function notify(page: string) {
     for (const ws of clients) if (ws.data.page === page) sync(ws);
@@ -81,6 +113,8 @@ export function start(
       ) {
         full.set(page, r);
         notify(page);
+        if (!r.merged)
+          for (const client of clients) if (client.data.page.startsWith("board")) sync(client);
       }
     } catch {
       full.delete(page);
@@ -112,25 +146,80 @@ export function start(
     }
     notify(page);
   }
-  function sync(ws: Socket, token?: string, pong?: number) {
+  function draftId(page: string) {
+    const r = current.get(page)?.runs[0];
+    return r?.waitingSince ? page + "/" + r.waitingSince : page;
+  }
+  function sync(ws: Socket, token?: string, pong?: number, preview?: string) {
     const { page, since, hash } = ws.data;
     if (!valid.get(hash, Date.now())) return ws.close(4401);
 
-    const view = current.get(page) ?? { ...current.get("runs")!, runs: [] };
+    const view = current.get(page.startsWith("self-improvement/") ? "self-improvement" : page) ?? {
+      ...current.get("runs")!,
+      runs: [],
+    };
     const { runs, ...meta } = view;
     if (offline) meta.warning = "Source offline. Showing the last saved view.";
     const devices =
       page === "settings"
         ? db
             .query<
-              { id: number; name: string; expires: number; current: number },
+              { id: number; name: string; expires: number; current: number; seen: number | null },
               [string, number]
             >(
-              "SELECT a.rowid id,COALESCE(d.name,'Browser') name,a.expires,a.hash=? current FROM access a LEFT JOIN devices d ON d.hash=a.hash WHERE pairing=0 AND expires>?",
+              "SELECT a.rowid id,COALESCE(d.name,'Browser') name,a.expires,d.seen,a.hash=? current FROM access a LEFT JOIN devices d ON d.hash=a.hash WHERE pairing=0 AND expires>?",
             )
             .all(hash, Date.now())
             .map((d) => ({ ...d, current: !!d.current }))
         : undefined;
+    const tasks = board.recent();
+    const workspace =
+      page === "home" || page.startsWith("board") || page === "settings"
+        ? board.view(page.startsWith("board"))
+        : undefined;
+    if (workspace) {
+      workspace.lastTask = ws.data.lastTask;
+      workspace.registration = workspace.install ? undefined : ws.data.registration;
+      workspace.error = ws.data.error || workspace.error;
+    }
+    const questions = current
+      .get("home")
+      ?.runs.filter((r) => r.waiting)
+      .map(({ id, title }) => ({ id, title }));
+    const all = current.get("runs")?.runs ?? [];
+    const cards =
+      workspace && page.startsWith("board")
+        ? board.cards(
+            all.map((r) => current.get("run/" + r.id)?.runs[0] ?? r),
+            workspace.tasks,
+          )
+        : undefined;
+    for (const card of cards ?? []) {
+      card.images = images
+        .get("run/" + card.id)
+        ?.filter(Boolean)
+        .slice(0, 2);
+      const message = full
+        .get("run/" + card.id)
+        ?.events.findLast((e) => e.stage === "Thread" && e.role === "assistant");
+      if (message && (!card.note || (message.at ?? "") > (card.noteAt ?? ""))) {
+        card.note = message.text.slice(0, 500);
+        card.noteAt = message.at;
+      }
+    }
+    const active = all
+      .filter((r) => !r.merged && !r.waiting && !r.parked)
+      .slice(0, 4)
+      .map(({ id, title, stage }) => ({ id, title, stage }));
+    const evaluations = current
+      .get("self-improvement")
+      ?.proposals?.slice(0, 2)
+      .map(({ at, title }) => ({ at, title }));
+    const draft = page.startsWith("run/")
+      ? db
+          .query<{ text: string }, [string]>("SELECT text FROM drafts WHERE id=?")
+          .get(draftId(page))?.text
+      : undefined;
     const expanded = full.get(page);
     const seq = last.get(page)?.seq ?? 0;
     const rows = since?.log === log && since.seq <= seq ? recent.all(page, since.seq) : [];
@@ -139,6 +228,7 @@ export function start(
       since.seq > seq ||
       rows.length >= 100 ||
       !!expanded ||
+      images.has(page) ||
       (!rows.length && since.seq !== seq);
     const changes = new Map<string, Factory["runs"][number]>();
     const removed = new Set<string>();
@@ -165,11 +255,21 @@ export function start(
         meta,
         token,
         devices,
+        workspace,
+        tasks,
+        questions,
+        active,
+        cards,
+        evaluations,
+        draft,
+        error: ws.data.error,
+        integrations: page === "connectors" ? integrations : undefined,
         pong,
+        preview,
         grading: page.startsWith("run/") ? grading : undefined,
         runs:
-          expanded && runs[0]
-            ? [{ ...runs[0], events: expanded.events }]
+          (expanded || images.has(page)) && runs[0]
+            ? [{ ...runs[0], images: images.get(page), events: expanded?.events ?? runs[0].events }]
             : reset
               ? runs
               : [...changes.values()],
@@ -178,9 +278,42 @@ export function start(
     );
     ws.data.since = { seq, log };
   }
+  function refreshCards() {
+    for (const r of source?.runs ?? [])
+      if (!r.merged && r.type === "Design" && !images.has("run/" + r.id))
+        void gallery("run/" + r.id);
+    for (const r of (source?.runs ?? [])
+      .filter((r) => !r.merged && r.thread && !r.parked && !r.waiting)
+      .slice(0, 4))
+      void expand("run/" + r.id);
+  }
   function publish(input: Factory) {
+    input = factory.parse(input);
+    const first = !source;
     source = input;
-    const { runs, definition, proposals, ...meta } = factory.parse(input);
+    board.protect([
+      ...(input.definition?.repositories ?? []),
+      ...(input.newIssue
+        ? [new URL(input.newIssue).pathname.split("/").slice(1, 3).join("/")]
+        : []),
+    ]);
+    if (first)
+      void board.refresh().then(() => {
+        for (const c of clients)
+          if (["home", "settings", "board"].includes(c.data.page.split("/")[0])) sync(c);
+      });
+    void connectors(process.env.CONNECTOR_DIR, input)
+      .then((rows) => {
+        if (JSON.stringify(rows) !== JSON.stringify(integrations)) {
+          integrations = rows;
+          notify("connectors");
+        }
+      })
+      .catch(() => {
+        integrations = undefined;
+        notify("connectors");
+      });
+    const { runs, definition, proposals, ...meta } = input;
     const scores = new Map(
       db
         .query<{ id: string; data: string }, []>("SELECT * FROM grades")
@@ -292,16 +425,26 @@ export function start(
         );
         if (prev?.runs[0]?.updated !== view.runs[0]?.updated || !view.runs.length)
           full.delete(page);
+        if (prev?.runs[0]?.updated !== view.runs[0]?.updated) images.delete(page);
         changed.add(page);
       }
     })();
     for (const [page, view] of views) current.set(page, view);
 
     ready = true;
+    if ([...clients].some((c) => c.data.page.startsWith("board"))) refreshCards();
     const recovering = offline;
     offline = false;
     for (const ws of clients) {
-      if (recovering || changed.has(ws.data.page)) sync(ws);
+      if (
+        recovering ||
+        changed.has(ws.data.page) ||
+        (ws.data.page.startsWith("board") && [...changed].some((p) => p.startsWith("run/"))) ||
+        changed.has("home") ||
+        changed.has("runs") ||
+        changed.has("self-improvement")
+      )
+        sync(ws);
       if (ws.data.page.startsWith("run/") && !grading?.startsWith("Grading"))
         void expand(ws.data.page);
     }
@@ -311,6 +454,7 @@ export function start(
     port,
     fetch(req, s) {
       const url = new URL(req.url);
+      if (url.pathname === "/github/callback") return board.callback(url);
       if (url.pathname !== "/socket") return web?.(req) ?? new Response(null, { status: 404 });
       const from = req.headers.get("origin");
       if (
@@ -323,7 +467,7 @@ export function start(
       return new Response(null, { status: 400 });
     },
     websocket: {
-      maxPayloadLength: 2048,
+      maxPayloadLength: 32768,
       backpressureLimit: 1024 * 1024,
       closeOnBackpressureLimit: true,
       message(ws, data) {
@@ -344,14 +488,85 @@ export function start(
         if (auth.pairing) {
           db.run("DELETE FROM access WHERE hash=?", [hash]);
           token = grant(0, 90 * 86400000);
-          db.run("INSERT INTO devices VALUES(?,?)", [
-            digest(token),
-            parsed.data.device || "Browser",
-          ]);
-          notify("settings");
         }
-        ws.data = { hash: token ? digest(token) : hash, page, since };
+        ws.data = { ...ws.data, hash: token ? digest(token) : hash, page, since, error: undefined };
+        db.run(
+          "INSERT INTO devices(hash,name,seen) VALUES(?,?,?) ON CONFLICT(hash) DO UPDATE SET name=excluded.name,seen=excluded.seen WHERE seen IS NULL OR seen < excluded.seen-30000",
+          [ws.data.hash, parsed.data.device || "Browser", Date.now()],
+        );
+        if (token) notify("settings");
         clients.add(ws);
+        const a = parsed.data;
+        if (!token && a.image !== undefined && page.startsWith("run/")) {
+          void gallery(page, a.image).then((image) => {
+            if (ws.data.page === page && clients.has(ws)) {
+              if (!image) ws.data.error = "Image unavailable";
+              sync(ws, undefined, undefined, image);
+            }
+          });
+          return;
+        }
+        if (!token && a.heartbeat) {
+          send(ws, JSON.stringify({ heartbeat: true }));
+          return;
+        }
+        if (!token && a.work) {
+          if (
+            ("run" in a.work && a.work.run && !current.get("run/" + a.work.run)?.runs.length) ||
+            (!source && a.work.kind !== "update")
+          ) {
+            ws.data.error = "Wait for the factory to load.";
+            sync(ws);
+            return;
+          }
+          if (a.work.kind === "register") {
+            try {
+              ws.data.registration = board.registration(
+                process.env.PUBLIC_SERVER_URL || (web && origin) || server.url.origin,
+              );
+            } catch {
+              ws.data.error = "GitHub App already registered.";
+            }
+            sync(ws);
+          } else {
+            void board
+              .perform(a.work)
+              .then((id) => {
+                if (id) ws.data.lastTask = id;
+                for (const c of clients)
+                  if (c === ws || c.data.page.startsWith("board") || a.work?.kind !== "move")
+                    sync(c);
+              })
+              .catch(() => {
+                ws.data.error = "Could not save. Check the name and repository access.";
+                sync(ws);
+              });
+          }
+          return;
+        }
+        if (
+          !token &&
+          a.draft &&
+          page === "run/" + a.draft.id &&
+          current.get(page)?.runs[0]?.waiting
+        ) {
+          db.run("INSERT OR REPLACE INTO drafts VALUES(?,?)", [draftId(page), a.draft.text]);
+          notify(page);
+          return;
+        }
+        if (!token && page === "connectors" && (a.add || a.check || a.remove) && source) {
+          void connectors(process.env.CONNECTOR_DIR, source, a)
+            .then((rows) => {
+              integrations = rows;
+              notify(page);
+            })
+            .catch(() => {
+              ws.data.error =
+                "Connector unavailable. Use a unique name and a public HTTPS endpoint without credentials.";
+              sync(ws);
+            });
+          return;
+        }
         if (parsed.data.revoke && page === "settings") {
           const target = db
             .query<{ hash: string }, [number]>(
@@ -362,7 +577,9 @@ export function start(
           return;
         }
         sync(ws, token, parsed.data.ping);
+        if (page.startsWith("board")) refreshCards();
         if (page.startsWith("run/")) {
+          if (!parsed.data.ping) void gallery(page);
           if (parsed.data.grade === page.slice(4)) void judge(page);
           else if (!parsed.data.ping) void expand(page);
         }

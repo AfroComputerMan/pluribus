@@ -1,3 +1,6 @@
+import { Projects } from "./projects";
+import Markdown from "react-markdown";
+import { dateTime, retroTitle } from "./date";
 import { List, age } from "./rows";
 import { Extra, Scores } from "./extra";
 import { useState, useEffect, useRef } from "react";
@@ -7,13 +10,11 @@ import {
   ChartNoAxesCombined,
   Workflow,
   Boxes,
-  Plus,
+  Kanban,
   PanelLeft,
   Sun,
   Moon,
   Plug,
-  Pin,
-  History,
   ChevronRight,
   ArrowUpRight,
   MessageCircleQuestion,
@@ -34,6 +35,7 @@ import { Metrics } from "./views";
 import "./app.css";
 
 const nav = [
+  ["Task board", Kanban],
   ["Metrics", ChartNoAxesCombined],
   ["Runs", Layers],
   ["Blueprint", Workflow],
@@ -46,24 +48,17 @@ const nav = [
   ["Factory definition", FileCode],
   ["Factory settings", Settings],
 ] as const;
-const slug = (label: string) => label.toLowerCase().replace("factory ", "");
+const slug = (label: string) => label.toLowerCase().replace(/^(factory|task) /, "");
 const root = createRoot(document.getElementById("root")!);
 const route = () => location.hash.slice(1) || "home";
 let current: Frame | undefined,
   status = "";
+let lastReply = 0;
 const client = connect((view, message) => {
+  if (view && !message) lastReply = Date.now();
   if (!view && current && message === "Connecting…" && route() !== "connect") return;
   current = view;
   status = message;
-  const r = view?.runs[0];
-  if (view?.page.startsWith("run/") && r) {
-    const key = view.log + "recent";
-    const entries: [string, string][] = JSON.parse(localStorage.getItem(key) || "[]");
-    localStorage.setItem(
-      key,
-      JSON.stringify([[r.id, r.title], ...entries.filter(([id]) => id !== r.id)].slice(0, 6)),
-    );
-  }
   render();
 });
 function render() {
@@ -78,7 +73,10 @@ function render() {
 }
 function visit() {
   if (route() === "connect") return render();
-  if (!/^(home|run\/.+)$/.test(route()) && !nav.some(([label]) => slug(label) === route())) {
+  if (
+    !/^(home|self-improvement\/\d+|board\/\d+|run\/.+)$/.test(route()) &&
+    !nav.some(([label]) => slug(label) === route())
+  ) {
     location.hash = "home";
     return;
   }
@@ -138,6 +136,7 @@ function Shell({ data, status }: { data: Frame; status: string }) {
     if (!ping) return;
     if (data.pong === ping) {
       respond("Server responded in " + (Date.now() - ping) + " ms");
+      check(0);
       return;
     }
     const timer = setTimeout(() => respond("No response within 8 seconds"), 8000);
@@ -155,24 +154,44 @@ function Shell({ data, status }: { data: Frame; status: string }) {
   const run = page.startsWith("run/") ? runs[0] : undefined;
   const name = page.startsWith("run/")
     ? "Runs"
-    : nav.find(([label]) => slug(label) === page)?.[0] || "Home";
+    : nav.find(([label]) => slug(label) === page.split("/")[0])?.[0] || "Home";
   const [, refresh] = useState(0);
   useEffect(() => {
     const id = setInterval(() => refresh((n) => n + 1), 30000);
     return () => clearInterval(id);
   }, []);
-  const key = data.log;
-  const read = (k: string): [string, string][] => JSON.parse(localStorage.getItem(key + k) || "[]");
-  const [pins, setPins] = useState(() => read("pins"));
-  const pinned = pins.some(([id]) => id === run?.id);
-  const recent = read("recent");
-
-  const links = (list: [string, string][]) =>
-    list.map(([id, title]) => (
-      <a href={"#run/" + id} key={id}>
-        <span className="truncate">{title}</span>
-      </a>
-    ));
+  const stale = !!meta.updated && Date.now() - Date.parse(meta.updated) > 6 * 60000;
+  const alert = !!status || stale || !!meta.warning?.includes("Source offline");
+  const automatic = useRef(false);
+  useEffect(() => {
+    if (alert) {
+      automatic.current = true;
+      respond(status || "Factory data is older than expected.");
+      dialog.current?.showModal();
+    } else if (automatic.current) {
+      dialog.current?.close();
+      automatic.current = false;
+    }
+  }, [alert, status]);
+  useEffect(() => {
+    let timer: number;
+    let sent = 0;
+    const interval = window.setInterval(() => {
+      if (document.hidden || status || dialog.current?.open) return;
+      sent = Date.now();
+      client.action({ heartbeat: true });
+      timer = window.setTimeout(() => {
+        if (!document.hidden && lastReply < sent) {
+          respond("No response within 8 seconds");
+          dialog.current?.showModal();
+        }
+      }, 8000);
+    }, 30000);
+    return () => {
+      clearInterval(interval);
+      clearTimeout(timer);
+    };
+  }, [status]);
   return (
     <div className={"layout " + (open ? "toggle" : "")}>
       <nav
@@ -208,17 +227,6 @@ function Shell({ data, status }: { data: Frame; status: string }) {
             <Boxes />
             {meta.name}
           </strong>
-          {meta.newIssue ? (
-            <a href={meta.newIssue} target="_blank" rel="noreferrer">
-              <Plus />
-              New run
-            </a>
-          ) : (
-            <button disabled>
-              <Plus />
-              New run
-            </button>
-          )}
           {nav.map(([label, Icon]) => (
             <a key={label} className={name === label ? "on" : ""} href={"#" + slug(label)}>
               <Icon />
@@ -227,15 +235,38 @@ function Shell({ data, status }: { data: Frame; status: string }) {
           ))}
           <hr />
           <small>
-            <Pin />
-            Pinned
+            <MessageCircleQuestion />
+            Questions · {data.questions?.length ?? 0}
           </small>
-          {links(pins)}
+          {data.questions?.map((q) => (
+            <a key={q.id} href={"#run/" + q.id} title={q.title}>
+              <span className="truncate">{q.title}</span>
+            </a>
+          ))}
           <small>
-            <History />
-            Recents
+            <Kanban />
+            Active tasks
           </small>
-          {links(recent)}
+          {data.tasks?.map((t) => (
+            <a key={t.id} href={"#board/" + t.id}>
+              <span className="truncate">{t.title}</span>
+            </a>
+          ))}
+          {data.active?.slice(0, 3).map((t) => (
+            <a key={t.id} href={"#run/" + t.id} title={t.title}>
+              <span className="truncate">{t.title}</span>
+              <code>{t.stage}</code>
+            </a>
+          ))}
+          <small>
+            <Target />
+            Evaluations
+          </small>
+          {data.evaluations?.map((r, i) => (
+            <a key={i} href={"#self-improvement/" + i}>
+              <span className="truncate">{retroTitle(r)}</span>
+            </a>
+          ))}
         </section>
       </nav>
       {open && <button className="shade" aria-label="Close menu" onClick={() => toggle(false)} />}
@@ -251,18 +282,6 @@ function Shell({ data, status }: { data: Frame; status: string }) {
             <>
               <ChevronRight />
               <code>#{run.id.split("-")[0]}</code>
-              <button
-                title={pinned ? "Unpin" : "Pin"}
-                onClick={() => {
-                  const next: [string, string][] = pinned
-                    ? pins.filter(([id]) => id !== run.id)
-                    : [[run.id, run.title], ...pins];
-                  setPins(next);
-                  localStorage.setItem(key + "pins", JSON.stringify(next));
-                }}
-              >
-                <Pin fill={pinned ? "currentColor" : "none"} />
-              </button>
             </>
           )}
           <div className="space" />
@@ -274,6 +293,15 @@ function Shell({ data, status }: { data: Frame; status: string }) {
             <h1>Connection check</h1>
             <p role="status">{reply}</p>
             <p>{meta.updated ? "Source updated " + age(meta.updated) : meta.name}</p>
+            <button
+              onClick={() => {
+                client.retry();
+                respond("Retrying…");
+                dialog.current?.close();
+              }}
+            >
+              Retry
+            </button>
             <button onClick={() => dialog.current?.close()}>Close</button>
             <a href="#connect">Connect to another server</a>
           </dialog>
@@ -293,95 +321,208 @@ function Shell({ data, status }: { data: Frame; status: string }) {
             <p>
               Run unavailable. <a href="#runs">All runs</a>
             </p>
-          ) : page === "home" || page === "runs" ? (
-            <List data={data} />
+          ) : page === "home" || page === "runs" || page.startsWith("board") ? (
+            <>
+              {page !== "runs" && <Projects data={data} action={client.action} />}
+              {!page.startsWith("board") && <List data={data} />}
+            </>
           ) : (
-            <Extra data={data} name={name} revoke={(revoke) => client.action({ revoke })} />
+            <Extra
+              action={client.action}
+              data={data}
+              name={name}
+              revoke={(revoke) => client.action({ revoke })}
+            />
           )}
         </article>
       </main>
     </div>
   );
 }
+function Message({ text }: { text: string }) {
+  return (
+    <div className="message-body">
+      <Markdown
+        skipHtml
+        allowedElements={[
+          "a",
+          "p",
+          "strong",
+          "em",
+          "code",
+          "pre",
+          "ol",
+          "ul",
+          "li",
+          "br",
+          "blockquote",
+        ]}
+        unwrapDisallowed
+        components={{
+          a: ({ href, children }) =>
+            href && /^https?:\/\//i.test(href) ? (
+              <a href={href} target="_blank" rel="noreferrer">
+                {children}
+              </a>
+            ) : (
+              <>{children}</>
+            ),
+        }}
+      >
+        {text}
+      </Markdown>
+    </div>
+  );
+}
+function Gallery({ images }: { images: string[] }) {
+  const modal = useRef<HTMLDialogElement>(null);
+  const [selected, choose] = useState<number>();
+  const [large, setLarge] = useState<string>();
+  const preview = current?.preview;
+  useEffect(() => {
+    if (preview) setLarge(preview);
+  }, [preview]);
+  return (
+    <section className="gallery">
+      <small>Design references</small>
+      <div>
+        {images.map(
+          (image, i) =>
+            image && (
+              <button
+                key={i}
+                onClick={() => {
+                  if (selected !== i) {
+                    choose(i);
+                    setLarge(undefined);
+                    client.action({ image: i });
+                  }
+                  modal.current?.showModal();
+                }}
+              >
+                <img src={image} alt={"Design reference " + (i + 1)} />
+              </button>
+            ),
+        )}
+      </div>
+      <dialog ref={modal}>
+        <button onClick={() => modal.current?.close()}>Close</button>
+        {selected !== undefined && (
+          <img alt={"Design reference " + (selected + 1)} src={large ?? images[selected]} />
+        )}
+      </dialog>
+    </section>
+  );
+}
 function Detail({ run: r, grading }: { run: Run; grading?: string }) {
+  const question = r.waiting ? r.events.findLast((e) => e.gate) : undefined;
+  const thread = r.events.filter((e) => e.stage === "Thread");
+  function card(e: Run["events"][number], i: number) {
+    return (
+      <div key={i} className={"event " + (e.gate ? "gate" : "")}>
+        <strong>
+          {e.gate ? <MessageCircleQuestion /> : <Workflow />}
+          {e.stage === "Thread" && e.role ? (e.role === "user" ? "User" : "Assistant") : e.stage}
+          {e.worker && " · " + e.worker}
+        </strong>
+        {e.at && <time>{dateTime(e.at)}</time>}
+        {e.duration != null && (
+          <time>
+            {" "}
+            · {Math.floor(e.duration / 60)}m {Math.floor(e.duration % 60)}s
+          </time>
+        )}
+        <Message text={e.text} />
+        {e.gate && r.issue && (
+          <a href={r.issue} target="_blank" rel="noreferrer">
+            Respond on issue <ArrowUpRight />
+          </a>
+        )}
+      </div>
+    );
+  }
   return (
     <>
       <h1>{r.title}</h1>
       <div className="detail">
         <section>
+          {r.waiting && (
+            <Answer
+              key={r.waitingSince ?? r.id}
+              run={r}
+              saved={current?.draft}
+              question={question?.text ?? r.waiting}
+            />
+          )}
+          {r.note && !r.waiting && (
+            <section className="event">
+              <strong>Latest update</strong>
+              {r.noteAt && <time>{dateTime(r.noteAt)}</time>}
+              <Message text={r.note} />
+            </section>
+          )}
+          {r.images?.length ? <Gallery images={r.images} /> : null}
           <small>Timeline</small>
           {r.workers?.length ? <p className="workers">Workers · {r.workers.join(" · ")}</p> : null}
-          {r.events.map((e, i) => (
-            <div key={i} className={"event " + (e.gate ? "gate" : "")}>
-              <strong>
-                {e.gate ? <MessageCircleQuestion /> : <Workflow />}
-                {e.stage}
-                {e.worker && " · " + e.worker}
-                {e.role && " · " + e.role}
-              </strong>
-              {e.at && <time>{new Date(e.at).toLocaleString()}</time>}
-              {e.duration != null && (
-                <time>
-                  {" "}
-                  · {Math.floor(e.duration / 60)}m {Math.round(e.duration % 60)}s
-                </time>
-              )}
-              <p className="prose">{e.text}</p>
-              {e.gate && r.issue && (
-                <a href={r.issue} target="_blank" rel="noreferrer">
-                  Respond on issue <ArrowUpRight />
-                </a>
-              )}
-            </div>
-          ))}
+          {r.events.filter((e) => e.stage !== "Thread" && e !== question).map(card)}
+          {thread.length > 0 && (
+            <section>
+              <small>T3 Code messages</small>
+              {thread.map(card)}
+            </section>
+          )}
         </section>
         <aside>
           <small>Details</small>
           {[
             ["Stage", r.stage],
+            ["Branch", r.branch],
+            ["CI", r.ci],
             ["Lane", r.lane],
             ["Turns", r.turns],
             ["Review rounds", r.rounds],
             ["List price", r.cost != null ? "$" + r.cost.toFixed(2) : null],
-          ].map(([label, value]) => (
-            <div key={label}>
-              {label}
-              <b>{value ?? "Not tracked"}</b>
-            </div>
-          ))}
+          ].map(
+            ([label, value]) =>
+              value != null && (
+                <div key={label}>
+                  {label}
+                  <b>{value}</b>
+                </div>
+              ),
+          )}
           {(
             [
               ["T3 Code", r.thread],
               ["Issue", r.issue],
+              ["Checks", r.checks],
               ["Pull request" + (r.pr ? " #" + r.pr.split("/").pop() : ""), r.pr],
             ] as const
-          ).map(([label, url]) =>
-            url ? (
-              <a key={label} href={url} target="_blank" rel="noreferrer">
-                {label}
-                <ArrowUpRight />
-              </a>
-            ) : (
-              <div key={label}>
-                {label}
-                <span>Not tracked</span>
-              </div>
-            ),
+          ).map(
+            ([label, url]) =>
+              url && (
+                <a key={label} href={url} target="_blank" rel="noreferrer">
+                  {label}
+                  <ArrowUpRight />
+                </a>
+              ),
           )}
-          <button
-            className="primary"
-            disabled={!!grading?.startsWith("Grading")}
-            onClick={() => {
-              if (
-                confirm(
-                  "Send the displayed transcript to your Claude subscription to grade this run?",
+          {(r.pr || r.thread || r.merged) && (
+            <button
+              className="primary"
+              disabled={!!grading?.startsWith("Grading")}
+              onClick={() => {
+                if (
+                  confirm(
+                    "Send the displayed transcript to your Claude subscription to grade this run?",
+                  )
                 )
-              )
-                client.action({ grade: r.id });
-            }}
-          >
-            Grade run
-          </button>
+                  client.action({ grade: r.id });
+              }}
+            >
+              Grade run
+            </button>
+          )}
           {grading && <p role="status">{grading}</p>}
           <Scores run={r} />
         </aside>
@@ -392,4 +533,62 @@ function Detail({ run: r, grading }: { run: Run; grading?: string }) {
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => console.warn("Offline shell unavailable"));
+}
+
+function Answer({ run, saved, question }: { run: Run; saved?: string; question: string }) {
+  const [text, edit] = useState<string>();
+  const [copied, copy] = useState("");
+  const value = text ?? saved ?? "";
+
+  return (
+    <section className="answer">
+      <strong>
+        <MessageCircleQuestion />
+        Waiting on you
+      </strong>
+      <Message text={question} />
+      <label>
+        Your answer
+        <textarea
+          rows={4}
+          maxLength={6000}
+          value={value}
+          onChange={(e) => {
+            edit(e.target.value);
+            copy("");
+          }}
+          placeholder="Write your answer…"
+        />
+      </label>
+      <button
+        className="primary"
+        disabled={value === (saved ?? "") || !!status}
+        onClick={() => client.action({ draft: { id: run.id, text: value } })}
+      >
+        Save draft
+      </button>
+      {saved && saved === value && <p>Saved in Pluribus. Not sent.</p>}
+      {run.issue && (
+        <>
+          <button
+            disabled={!value}
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(value);
+                copy("Copied. Paste into the issue to send.");
+              } catch {
+                copy("Select and copy your answer manually.");
+              }
+            }}
+          >
+            Copy answer
+          </button>
+          <a href={run.issue + "#new_comment_field"} target="_blank" rel="noreferrer">
+            Open issue <ArrowUpRight />
+          </a>
+        </>
+      )}
+      <p role="status">{copied}</p>
+    </section>
+  );
 }

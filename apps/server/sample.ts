@@ -26,6 +26,16 @@ export function sample(tick: number): Factory {
       waiting,
       stage: stages[step]!,
       lane: "Web",
+      ...(i === 1
+        ? {
+            branch: "issue-2-offline-orders",
+            ci: step === 1 ? "PENDING" : "SUCCESS",
+            note:
+              step === 1
+                ? "Reproduced the lost draft after a reload. Testing a local save."
+                : "The draft now survives a reload. Ready for review.",
+          }
+        : {}),
       events: stages.slice(0, step + 1).map((stage, j) => ({
         stage,
         text:

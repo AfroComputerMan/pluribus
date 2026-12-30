@@ -58,10 +58,36 @@ service, installation on devices, updates and rollback. See the
 [product overview](docs/product.md), [architecture](docs/technical.md) and
 [decision record](docs/adr/0008-installable-factory-client.md).
 
+Use **Home → New project** to start a local board or pick a repository.
+The live server lists repositories visible to its signed-in GitHub CLI user.
+All paired devices share projects, tasks, drafts and settings. Only pair
+people you trust. A task starts in Backlog and records status changes and notes.
+It does not launch an agent. Link a task to a factory run for its agent notes,
+branch, PR and checks. Cards use labels and title keywords to choose a type.
+You can set a local task's type yourself. Design cards show existing session
+exports when available. The run gallery opens up to 24 images from the first
+populated design folder in `upload`, `shots`, `frames`, `png` order. No rendering
+job or upload is started. The factory board shows active work and the 12 most
+recent merges plus linked or manually moved cards. Drag a card or choose a
+column on it. Factory moves only affect Pluribus. Choose **Follow factory**
+to resume automatic placement. For a factory question, save an answer in Pluribus
+and use **Copy answer** and **Open issue** to post it yourself.
+
+For a separate server behind HTTPS, set `PUBLIC_SERVER_URL` to its external
+origin so GitHub can return the browser to the server after registration.
+For optional issue creation, use **GitHub repositories → Register GitHub App**,
+approve the private app on GitHub, install it on selected repositories and
+refresh the list. Enable issue creation per project in Factory settings.
+Each submission requires confirmation. The app requests issue write access.
+The active factory and its declared repositories stay read-only. Keep the
+server's SQLite file private. It contains the app signing key after registration.
+
 Click the update time to check the WebSocket response and source age. The
-Connectors page lists declared MCP servers without exposing arguments or
-headers. Custom HTTPS checks run from the current browser and need a server
-that permits cross-origin requests. They never invoke an MCP tool.
+check also opens when the server stops answering or data becomes stale.
+Connectors shows detected providers and MCP servers by name and state.
+Set `CONNECTOR_DIR` to a private external definition directory for shared
+custom endpoints. The server checks public HTTPS endpoints with HEAD,
+without credentials or redirects. Checks do not invoke tools or modify agents.
 
 Grading starts only when you confirm **Grade run**. It sends the transcript to
 the host's signed-in Claude subscription with tools disabled. The result must

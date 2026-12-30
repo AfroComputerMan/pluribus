@@ -1,4 +1,4 @@
-import { frame, apply, type Frame } from "../../packages/protocol";
+import { frame, apply, type Action, type Frame } from "../../packages/protocol";
 export function endpoint(address: string) {
   const url = new URL(address);
   if (url.username || url.password || url.search || url.hash || url.pathname !== "/") throw Error();
@@ -22,18 +22,12 @@ export function connect(update: (view: Frame | undefined, status: string) => voi
   let address = defaultAddress();
   let key = localStorage.credential;
   let pairing = false;
-  function subscribe(action?: { revoke?: number; grade?: string; ping?: number }) {
+  function subscribe(action?: Action) {
     if (socket?.readyState === 1)
       socket.send(
         JSON.stringify({
           v: 1,
-          device: [
-            navigator.platform,
-            navigator.userAgent.match(/(Firefox|Edg|Chrome|Version)\/[\d.]+/)?.[0],
-          ]
-            .filter(Boolean)
-            .join(" · ")
-            .slice(0, 100),
+          device: deviceName(),
           ...action,
           page,
           key,
@@ -61,7 +55,12 @@ export function connect(update: (view: Frame | undefined, status: string) => voi
       if (socket !== ws) return;
       let data;
       try {
-        data = frame.parse(JSON.parse(e.data));
+        const raw = JSON.parse(e.data);
+        if (raw.heartbeat === true) {
+          if (view) update(view, "");
+          return;
+        }
+        data = frame.parse(raw);
       } catch {
         return ws.close(4400);
       }
@@ -95,6 +94,7 @@ export function connect(update: (view: Frame | undefined, status: string) => voi
   }
   return {
     action: subscribe,
+    retry: open,
     visit(next: string) {
       if (next === page) return;
       page = next;
@@ -113,4 +113,27 @@ export function connect(update: (view: Frame | undefined, status: string) => voi
       open();
     },
   };
+}
+
+function deviceName() {
+  const ua = navigator.userAgent;
+  const os = /Android/.test(ua)
+    ? "Android"
+    : /iPhone|iPad/.test(ua)
+      ? "iOS"
+      : /Windows/.test(ua)
+        ? "Windows"
+        : /Macintosh/.test(ua)
+          ? "macOS"
+          : "Linux";
+  const browser = /Edg/.test(ua)
+    ? "Edge"
+    : /Firefox|FxiOS/.test(ua)
+      ? "Firefox"
+      : /Chrome|CriOS/.test(ua)
+        ? "Chrome"
+        : /Safari/.test(ua)
+          ? "Safari"
+          : "Browser";
+  return browser + " on " + os;
 }
