@@ -3,9 +3,14 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 type Action =
-  | { kind: "answer"; issue: number; question: string; answer: string }
+  | { kind: "answer"; issue: number; questionId: string; question: string; answer: string }
   | { kind: "issue"; title: string; description: string; ready: boolean };
-type Note = { body: string; createdAt: string; author?: { login: string; __typename: string } };
+type Note = {
+  id: string;
+  body: string;
+  createdAt: string;
+  author?: { login: string; __typename: string };
+};
 type Review = Note & { state: string; submittedAt: string; comments: { nodes: Note[] } };
 type Issue = {
   id: string;
@@ -51,10 +56,10 @@ const query = `query($owner:String!,$name:String!,$number:Int!,$answer:Boolean!)
  label(name:"ready-for-agent") @skip(if:$answer){id}
  issue(number:$number) @include(if:$answer){
  id number state labels(first:100){nodes{name}}
- comments(last:50){nodes{body createdAt author{login __typename}}}
+ comments(last:50){nodes{id body createdAt author{login __typename}}}
  closedByPullRequestsReferences(first:5,includeClosedPrs:true){nodes{
- headRefName comments(last:50){nodes{body createdAt author{login __typename}}}
- reviews(last:30){nodes{body state submittedAt author{login __typename} comments(first:30){nodes{body createdAt author{login __typename}}}}}
+ headRefName comments(last:50){nodes{id body createdAt author{login __typename}}}
+ reviews(last:30){nodes{id body state submittedAt author{login __typename} comments(first:30){nodes{id body createdAt author{login __typename}}}}}
  }}
  }
  }
@@ -97,7 +102,12 @@ function answer(issue: Issue, action: Extract<Action, { kind: "answer" }>, rules
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
     .findLast((n) => n.body.includes(marker));
   const question = clean(action.question);
-  if (!handover || !question || question !== clean(handover.body))
+  if (
+    !handover ||
+    handover.id !== action.questionId ||
+    !question ||
+    question !== clean(handover.body)
+  )
     throw Error("Question changed. Reload before sending.");
   if (
     notes.some(
@@ -120,6 +130,7 @@ function answer(issue: Issue, action: Extract<Action, { kind: "answer" }>, rules
 export async function factoryWrite(
   target: { repo: string; id: number },
   action: Action,
+  allowed: () => boolean,
   gh = bot,
   rules?: string,
 ): Promise<string> {
@@ -146,6 +157,10 @@ export async function factoryWrite(
     r.nameWithOwner?.toLowerCase() !== target.repo.toLowerCase()
   )
     throw Error("Factory repository changed.");
+  const write = (mutation: string, input: object) => {
+    if (!allowed()) throw Error("Access changed. Nothing was sent.");
+    return gh(mutation, { input });
+  };
   let url: string;
   if (isAnswer) {
     const body = answer(
@@ -156,22 +171,21 @@ export async function factoryWrite(
           .text()
           .catch(() => "")),
     );
-    const result = await gh(
+    const result = await write(
       "mutation($input:AddCommentInput!){addComment(input:$input){commentEdge{node{url}}}}",
-      { input: { subjectId: r.issue.id, body } },
+      { subjectId: r.issue.id, body },
     );
     url = result.addComment?.commentEdge?.node?.url;
   } else {
     if (action.ready && !r.label?.id) throw Error("Missing ready-for-agent label.");
-    const input = {
-      repositoryId: r.id,
-      title: action.title.trim(),
-      body: action.description,
-      ...(action.ready ? { labelIds: [r.label.id] } : {}),
-    };
-    const result = await gh(
+    const result = await write(
       "mutation($input:CreateIssueInput!){createIssue(input:$input){issue{url}}}",
-      { input },
+      {
+        repositoryId: r.id,
+        title: action.title.trim(),
+        body: action.description,
+        ...(action.ready ? { labelIds: [r.label.id] } : {}),
+      },
     );
     url = result.createIssue?.issue?.url;
   }

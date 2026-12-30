@@ -79,7 +79,8 @@ test("merged detail and judge failures can both be retried", async () => {
   const run = data.runs[4]!;
   run.pr = "https://github.com/sample/example/pull/30";
   let reads = 0,
-    attempts = 0;
+    attempts = 0,
+    warning = "";
   const app = start(
     db,
     0,
@@ -121,12 +122,17 @@ test("merged detail and judge failures can both be retried", async () => {
           send(run.id);
         } else if (step === 2 && frame.grading?.startsWith("Could not")) {
           step++;
+          app.stale();
           send(run.id);
-        } else if (step === 3 && r?.scores && !frame.grading) resolve();
+        } else if (step === 3 && r?.scores && !frame.grading) {
+          warning = frame.meta.warning;
+          resolve();
+        }
       };
       ws.onerror = () => reject(new Error("WebSocket unavailable"));
     });
     expect([reads, attempts]).toEqual([2, 2]);
+    expect(warning).toContain("offline");
   } finally {
     ws.close();
     await app.server.stop(true);

@@ -48,6 +48,14 @@ test("pair once, replay changes and removals across a drop, replace a foreign cu
       latest.runs.map((r) => [r.id, r.title, r.stage]),
     );
     expect((await read(token, { seq: delta.seq, log })).runs).toEqual([]);
+    const newest = (page: string) =>
+      db
+        .query<{ n: number }, [string]>("SELECT MAX(seq) n FROM events WHERE page GLOB ?")
+        .get(page)!.n;
+    const before = newest("*");
+    app.publish({ ...latest, runs: latest.runs.slice(0, 1) });
+    expect(newest("runs")).toBeGreaterThan(before);
+    app.publish(latest);
     expect((await read(token, { seq, log: "other" })).reset).toBe(true);
     for (let i = 0; i < 102; i++) app.publish(sample(i));
     expect(db.query("SELECT COUNT(*) n FROM events WHERE page='runs'").get()).toEqual({ n: 100 });

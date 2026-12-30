@@ -148,6 +148,7 @@ export function Metrics({ data }: { data: Frame }) {
   const rows = groups.flat();
   const issues = new Map(rows.map((r) => [r.issue ?? r.id, r]));
   const handovers = (r: Run) => (issues.get(r.issue ?? r.id) === r ? r.handovers : undefined);
+  const free = (n?: number) => (n == null ? undefined : n ? 0 : 100);
   const price: Stat = [data.meta.costLabel || "List price", (r) => r.cost, "$"],
     per: Stat = ["Cost per priced PR", (r) => r.cost, "$", "mean"],
     hours: Stat = ["Hours to merge", (r) => r.hours, "h", "mean"],
@@ -155,12 +156,7 @@ export function Metrics({ data }: { data: Frame }) {
     rounds: Stat = ["Review rounds per PR", (r) => r.rounds, "", "mean"],
     merged: Stat = ["Merged PRs", () => 1],
     handover: Stat = ["Handovers", handovers],
-    auto: Stat = [
-      "No handover",
-      (r) => (handovers(r) == null ? undefined : r.handovers ? 0 : 100),
-      "%",
-      "mean",
-    ],
+    auto: Stat = ["No handover", (r) => free(handovers(r)), "%", "mean"],
     priced: Stat = ["Priced PRs", (r) => Number(r.cost != null)],
     graded: Stat = ["Graded PRs", (r) => (r.scores ? 1 : undefined)],
     pass = (name: string): Stat => [
@@ -278,7 +274,7 @@ export function Metrics({ data }: { data: Frame }) {
         <a className="row" key={r.id} href={r.historyOnly ? r.pr : "#run/" + r.id}>
           <code>{date(r.merged!)}</code>
           <b className="space">{r.title}</b>
-          <code>{fmt(stats[0][1](r), stats[0][2])}</code>
+          <code>{fmt(stats[0] === auto ? free(r.handovers) : stats[0][1](r), stats[0][2])}</code>
         </a>
       ))}
     </div>

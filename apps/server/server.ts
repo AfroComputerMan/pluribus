@@ -164,7 +164,7 @@ export function start(
       notify(page);
       const scores = await evaluate(r);
       db.run("INSERT OR REPLACE INTO grades VALUES(?,?)", [gradeKey(r), JSON.stringify(scores)]);
-      if (source) publish(source);
+      if (source) publish(source, !offline);
     } catch {
       gradeError = {
         page,
@@ -189,17 +189,16 @@ export function start(
     try {
       if (!enabled()) throw Error("Factory writes disabled.");
       const repos = protectedRepos;
+      const allowed = () => repos === protectedRepos && enabled() && !!valid.get(hash, Date.now());
       const targets = await Promise.all(repos.map(resolveRepo)).catch(() => []);
       const target = targets.at(-1);
       if (
         !target ||
         !targets.slice(0, -1).some((r) => r.id === target.id) ||
-        repos !== protectedRepos ||
-        !enabled() ||
-        !valid.get(hash, Date.now())
+        !allowed()
       )
         throw Error("Unable to verify the factory repository.");
-      const sent = await factoryWrite(target, action);
+      const sent = await factoryWrite(target, action, allowed);
       if (ws.data.page === page) ws.data.sent = sent;
     } catch (e) {
       if (ws.data.page === page)
@@ -357,12 +356,12 @@ export function start(
       .slice(0, 4))
       void expand("run/" + r.id);
   }
-  function publish(input: Factory) {
+  function publish(input: Factory, live = true) {
     input = factory.parse(input);
     const first = !source;
     source = input;
     const names =
-      !input.definition?.repositories.length || input.definition.warning
+      !live || !input.definition?.repositories.length || input.definition.warning
         ? []
         : [
             ...input.definition.repositories,
@@ -480,10 +479,6 @@ export function start(
     const gone = [...current.keys()].filter((page) => !views.has(page));
     const changed = new Set<string>();
     db.transaction(() => {
-      for (const page of gone) {
-        db.run("DELETE FROM views WHERE page=?", [page]);
-        db.run("DELETE FROM events WHERE page=?", [page]);
-      }
       for (const [page, view] of views) {
         const prev = current.get(page);
         const old = new Map(prev?.runs.map((r) => [r.id, JSON.stringify(r)]));
@@ -517,6 +512,10 @@ export function start(
         if (prev?.runs[0]?.updated !== view.runs[0]?.updated) images.delete(page);
         changed.add(page);
       }
+      for (const page of gone) {
+        db.run("DELETE FROM views WHERE page=?", [page]);
+        db.run("DELETE FROM events WHERE page=?", [page]);
+      }
     })();
     for (const page of gone) {
       current.delete(page);
@@ -528,8 +527,8 @@ export function start(
 
     ready = true;
     if ([...clients].some((c) => c.data.page.startsWith("board"))) refreshCards();
-    const recovering = offline;
-    offline = false;
+    const recovering = live && offline;
+    if (live) offline = false;
     for (const ws of clients) {
       if (
         recovering ||
@@ -678,6 +677,7 @@ export function start(
             void post(ws, {
               kind: "answer",
               issue: Number(r.id),
+              questionId: r.questionId,
               question: gate.text,
               answer: a.draft.text,
             });

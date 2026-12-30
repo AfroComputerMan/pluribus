@@ -7,10 +7,12 @@ test("the explicit factory action uses the verified repository, latest handover 
   const action = {
     kind: "answer" as const,
     issue: 2,
+    questionId: "first",
     question: "Choose a colour?\nRed or blue?",
     answer: "Blue.",
   };
   const note = {
+    id: "first",
     body: action.question + "\n<!-- factory:handover -->",
     createdAt: "2026-01-01T00:00:00Z",
   };
@@ -39,18 +41,24 @@ test("the explicit factory action uses the verified repository, latest handover 
       createIssue: { issue: { url } },
     };
   };
+  const allowed = () => true;
   const initial = process.env.FACTORY_WRITES;
   try {
     delete process.env.FACTORY_WRITES;
-    await expect(factoryWrite(target, action, gh, rules)).rejects.toThrow("disabled");
+    await expect(factoryWrite(target, action, allowed, gh, rules)).rejects.toThrow("disabled");
     process.env.FACTORY_WRITES = "1";
-    await expect(factoryWrite({ ...target, id: 15 }, action, gh, rules)).rejects.toThrow(
+    await expect(factoryWrite({ ...target, id: 15 }, action, allowed, gh, rules)).rejects.toThrow(
       "repository",
     );
     await expect(
-      factoryWrite(target, { ...action, question: "Other?" }, gh, rules),
+      factoryWrite(target, { ...action, question: "Other?" }, allowed, gh, rules),
     ).rejects.toThrow("changed");
-    expect(await factoryWrite(target, action, gh, rules)).toBe(url + "#issuecomment-3");
+    await expect(
+      factoryWrite(target, { ...action, questionId: "same words, asked again" }, allowed, gh, rules),
+    ).rejects.toThrow("changed");
+    await expect(factoryWrite(target, action, () => false, gh, rules)).rejects.toThrow("Access");
+    expect(sent).toEqual([]);
+    expect(await factoryWrite(target, action, allowed, gh, rules)).toBe(url + "#issuecomment-3");
     expect(sent).toEqual([
       {
         input: {
@@ -59,12 +67,17 @@ test("the explicit factory action uses the verified repository, latest handover 
         },
       },
     ]);
-    issue.comments.nodes.push({ createdAt: "2026-01-02T00:00:00Z", body: "Other answer." });
-    await expect(factoryWrite(target, action, gh, rules)).rejects.toThrow("answered");
+    issue.comments.nodes.push({
+      id: "reply",
+      createdAt: "2026-01-02T00:00:00Z",
+      body: "Other answer.",
+    });
+    await expect(factoryWrite(target, action, allowed, gh, rules)).rejects.toThrow("answered");
     for (const ready of [true, false])
       await factoryWrite(
         target,
         { kind: "issue", ready, title: "New item", description: "Details" },
+        allowed,
         gh,
       );
     expect(sent.slice(1)).toEqual(
@@ -129,6 +142,7 @@ exit 4
       factoryWrite(
         { id: 2, repo: "sample/demo" },
         { kind: "issue", ready: false, title: "Draft", description: "Example" },
+        () => true,
       ),
     ).rejects.toThrow(
       "Factory bot login unavailable or expired. Keep the draft and check GitHub before retrying.",

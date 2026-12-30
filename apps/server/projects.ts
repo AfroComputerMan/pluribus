@@ -376,8 +376,8 @@ export function projects(db: Database, repository = process.env.GITHUB_APP_REPOS
               title: w.title,
               body: w.description,
             });
-            if (!result.html_url?.startsWith("https://github.com/" + p.repo + "/issues/"))
-              throw Error();
+            const issues = "https://github.com/" + p.repo + "/issues/";
+            if (!result.html_url?.toLowerCase().startsWith(issues.toLowerCase())) throw Error();
             db.run("UPDATE tasks SET issue=?,creating=0 WHERE id=?", [result.html_url, id]);
           } catch {
             db.run("UPDATE tasks SET updates=json_insert(updates,'$[#]',json(?)) WHERE id=?", [
