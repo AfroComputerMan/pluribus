@@ -1,8 +1,19 @@
 # Pluribus Factory: the technical overview
 
-Feature technical docs are checked against this page. Domain words are defined in [`CONTEXT.md`](../CONTEXT.md), and the decisions behind the design are in [`docs/adr/`](adr/), the factory's in [ADR 0006](adr/0006-server-hosted-software-factory.md). Decision ids such as A2 or W5 are listed there. PLU numbers are the vault tickets in the Pluribus Factory project, whose locked contracts live in the vault note Reference/Architecture. Paths run from the repo root.
+The [launcher](../bin/pluribus) starts the combined web app, the Bun server alone or the web client alone. The client in `apps/web` subscribes to a page on one WebSocket. [Shared schemas](../packages/protocol/index.ts) validate messages. The server in `apps/server` checks the browser origin and exchanges a one-time pairing code for a revocable device token.
 
-Pluribus Factory is a TypeScript server on Bun that runs on the host, reads each project's `.factory/` folder, keeps its board and runs in SQLite, and drives coding agents that turn GitHub issues into PRs merged into `dev` (ADR 0006). As of 12 Nov 2026 none of it is built: the repo still holds the Tauri 2 desktop chat app (`src/`, `src-tauri/`, `sidecar/`), and every path below marked new arrives with the ticket named. M0 (PLU-101 to PLU-111, GitHub issues #3 to #13) builds the server, and is held until the design (PLU-112) and these docs (PLU-113) are done.
+SQLite on the server stores source data, page snapshots and a bounded event history. A reconnect supplies a log id and sequence. The server returns changes or sends a fresh snapshot when the cursor no longer applies. The service worker caches the app shell. An open page keeps its last view during a drop.
+
+The adapter reads the existing factory. A project can keep its definition in `.factory/` or point `DEFINITION_PATH` at an external folder. T3 Code owns agent sessions. See [hosting](hosting.md) for the private HTTPS proxy and service.
+
+[ADR 0008](adr/0008-installable-factory-client.md) governs this release.
+
+## Historical proposal, November 2026
+
+The remainder of this page preserves the earlier engine proposal for reference. Its tickets, planned interfaces and deployment assumptions do not describe this release.
+
+<details>
+<summary>Original proposal</summary>
 
 ## Layers
 
@@ -135,3 +146,5 @@ Code changes start from a failing test (T1). Source: vault Architecture `## Test
 ## Keeping this current
 
 A PR that adds a module or changes a contract between modules updates this page in the same PR. A new practice comes with its source: the file that states the rule. A change to a decision this page cites happens first in the vault Architecture `## Decisions` and a new ADR.
+
+</details>

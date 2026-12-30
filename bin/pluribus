@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+usage() {
+  echo "Usage: pluribus [server | client --server URL]" >&2
+  exit 2
+}
+
+case "$#:${1-}" in
+  0:) export MODE=combined ;;
+  1:server) export MODE=server ;;
+  3:client)
+    [ "$2" = --server ] && [ -n "$3" ] || usage
+    export MODE=client SERVER_URL="$3" PORT="${PORT:-4312}"
+    ;;
+  *) usage ;;
+esac
+
+exec bun "$(dirname "$(realpath "$0")")/../apps/server/main.ts"
