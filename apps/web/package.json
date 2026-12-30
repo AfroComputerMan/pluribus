@@ -1,0 +1,9 @@
+{
+  "name": "@pluribus/web",
+  "private": true,
+  "dependencies": {
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "lucide-react": "^0.563.0"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "name": "@pluribus/protocol",
+  "private": true,
+  "dependencies": {
+    "zod": "3.25.76"
+  }
+}
