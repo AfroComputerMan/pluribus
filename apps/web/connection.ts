@@ -27,7 +27,7 @@ export function connect(
   let page = "",
     view: Frame | undefined;
   let address = localStorage.address || location.origin;
-  let key = localStorage.key;
+  let key = localStorage.credential;
   function subscribe() {
     if (socket?.readyState === 1)
       socket.send(
@@ -64,7 +64,7 @@ export function connect(
         return ws.close(4400);
       }
       if (data.token) {
-        key = localStorage.key = data.token;
+        key = localStorage.credential = data.token;
         localStorage.address = address;
       }
       if (data.page !== page) {
@@ -78,7 +78,7 @@ export function connect(
     ws.onclose = (e) => {
       if (ws !== socket) return;
       if (e.code === 4401 || e.code === 4400) {
-        localStorage.removeItem("key");
+        localStorage.removeItem("credential");
         key = "";
         view = undefined;
         return update(

@@ -1,3 +1,4 @@
+import { kira } from "./kira";
 import { Database } from "bun:sqlite";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -38,7 +39,7 @@ if (MODE === "client") {
   let tick = 0;
   async function refresh() {
     try {
-      app.publish(sample(tick++));
+      app.publish(FACTORY_PATH ? await kira(FACTORY_PATH, db) : sample(tick++));
     } catch {
       console.warn("Source unavailable. Retrying.");
     }

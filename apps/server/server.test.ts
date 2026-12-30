@@ -13,7 +13,12 @@ test("pair once, replay changes and removals across a drop, replace a foreign cu
       origin = url,
     ) =>
       new Promise<any>((resolve, reject) => {
-        const ws = new WebSocket(url.replace("http", "ws") + "/socket", {
+        const ws = new (
+          WebSocket as unknown as new (
+            url: string,
+            options: { headers: { Origin: string } },
+          ) => WebSocket
+        )(url.replace("http", "ws") + "/socket", {
           headers: { Origin: origin },
         });
         ws.onopen = () =>
@@ -55,7 +60,7 @@ test("pair once, replay changes and removals across a drop, replace a foreign cu
   }
 });
 test("drop a slow socket at the first queued batch", () => {
-  let code;
+  let code: number | undefined = 0;
   send(
     {
       send: () => -1,
