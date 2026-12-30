@@ -13,8 +13,19 @@ export function verify(raw: string, transcript: string) {
   return results;
 }
 
+export function transcriptFor(events: Run["events"]) {
+  return events
+    .flatMap(({ stage, role, worker, text }) => {
+      const visible = text.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+      return visible.trim()
+        ? [`[${[stage, role, worker].filter(Boolean).join(" · ")}]\n${visible}`]
+        : [];
+    })
+    .join("\n\n");
+}
+
 export async function grade(run: Run) {
-  const transcript = run.events.map((e) => e.text).join("\n");
+  const transcript = transcriptFor(run.events);
   if (!transcript.trim() || transcript.length > 120000) throw Error("Expected 1–120000 characters");
   const env = { HOME: process.env.HOME, PATH: process.env.PATH };
   const command = async (args: string[], input = "") => {

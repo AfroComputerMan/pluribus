@@ -20,13 +20,13 @@ const query = `query($owner:String!, $name:String!, $after:String, $backfill:Boo
 fragment work on Issue {
   number title updatedAt labels(first:20){nodes{name}}
   timelineItems(last:50,itemTypes:[LABELED_EVENT]){nodes{...on LabeledEvent{createdAt label{name}}}}
-  comments(last:50){nodes{createdAt body author{login}}}
+  comments(last:50){nodes{id createdAt body author{login}}}
   closedByPullRequestsReferences(first:3,includeClosedPrs:true){nodes{
-    number state headRefName mergedAt commits(last:1){nodes{commit{statusCheckRollup{state}}}} body comments(last:50){nodes{createdAt body author{login}}}
+    number state headRefName mergedAt commits(last:1){nodes{commit{statusCheckRollup{state}}}} body comments(last:50){nodes{id createdAt body author{login}}}
   }}
 }`;
 
-type Note = { body: string; createdAt: string; author?: { login: string } | null };
+type Note = { id?: string; body: string; createdAt: string; author?: { login: string } | null };
 type Issue = {
   number: number;
   title: string;
@@ -98,7 +98,14 @@ function runsFor(issue: Issue, closed: boolean, base: string): Run[] {
       !/^(?:.+ answered in T3:|<!-- factory:(?:assumptions|evidence) -->)/.test(c.body) &&
       plain(c),
   );
-  const waiting = held && notes.length > 0;
+  const question = held ? notes.at(-1) : undefined;
+  const waiting = !!question;
+  const summary = update && plain(update);
+  const note =
+    summary?.match(/^VERDICT:.+/m)?.[0] ??
+    summary
+      ?.replace(/^(?:#+ .*|\*{0,2}(?:Reviewer|Reviewed head|Head SHA):.*|[-=]{3,})$/gim, "")
+      .trim();
   const lines =
     notes
       .at(-1)
@@ -137,12 +144,12 @@ function runsFor(issue: Issue, closed: boolean, base: string): Run[] {
     if (merged && p) history.push({ stage, text: `Merged #${p.number}`, at: merged });
     else if (history.at(-1)?.stage !== currentStage)
       history.push({ stage: currentStage, text: currentStage, at: issue.updatedAt });
-    if (waiting)
+    if (question)
       history[history.length - 1] = {
         stage,
-        text: pick ?? stage,
+        text: plain(question),
         gate: true,
-        at: notes.at(-1)?.createdAt ?? history.at(-1)?.at,
+        at: question.createdAt,
       };
     const raw = p?.body
       ?.split(/^## Agent run\r?$/m)
@@ -186,7 +193,8 @@ function runsFor(issue: Issue, closed: boolean, base: string): Run[] {
           : undefined,
       workers: agents.map((a) => a?.name).filter((n) => typeof n === "string"),
       updated: issue.updatedAt,
-      waitingSince: waiting ? notes.at(-1)?.createdAt : undefined,
+      waitingSince: question?.createdAt,
+      questionId: question?.id ?? question?.createdAt,
       parked: held && !waiting,
       merged,
       issue: `${base}/issues/${number}`,
@@ -194,7 +202,7 @@ function runsFor(issue: Issue, closed: boolean, base: string): Run[] {
       branch: p?.headRefName,
       checks: pr && pr + "/checks",
       ci: p?.commits?.nodes[0]?.commit.statusCheckRollup?.state,
-      note: update && plain(update).slice(0, 500),
+      note: note?.slice(0, 500),
       noteAt: update?.createdAt,
       waiting: waiting ? (pick ?? stage) : undefined,
       events: timeline(history),
@@ -344,13 +352,16 @@ export async function detail(path: string, db: Database, r: Run, read = command)
         [],
       )
     : [];
+  const evidence = notes.filter(
+    (n) => !n.gate || !r.waitingSince || (n.at && n.at < r.waitingSince),
+  );
   const stages = r.events.filter(
-    (e) => !notes.some((n) => n.at === e.at && (n.stage === e.stage || (n.gate && e.gate))),
+    (e) => !evidence.some((n) => n.at === e.at && (n.stage === e.stage || (n.gate && e.gate))),
   );
   return {
     ...r,
     events: [
-      ...timeline([...stages, ...notes]),
+      ...timeline([...stages, ...evidence]),
       ...thread,
       ...warnings.map((text) => ({
         stage: "Source",

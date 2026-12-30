@@ -1,8 +1,15 @@
 import { Resolver } from "node:dns/promises";
-import { existsSync, lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { BlockList, isIPv4, isIP } from "node:net";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { connect } from "node:tls";
 import type { Factory } from "../../packages/protocol";
 
@@ -153,6 +160,12 @@ export async function connectors(
   if (!path) {
     if (action) throw Error("Custom connectors need an external definition directory.");
     return rows;
+  }
+  if (process.env.FACTORY_PATH) {
+    const checkout = dirname(realpathSync(process.env.FACTORY_PATH));
+    const rel = relative(checkout, realpathSync(path));
+    if (rel !== ".." && !rel.startsWith(".." + sep))
+      throw Error("CONNECTOR_DIR must be outside the factory checkout.");
   }
   const file = join(path, "pluribus-connectors.json");
   function load(): Map<string, Entry> {

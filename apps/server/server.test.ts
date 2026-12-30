@@ -39,6 +39,8 @@ test("pair once, replay changes and removals across a drop, replace a foreign cu
     latest.runs.pop();
     latest.runs[0].title = "Updated title";
     app.publish(latest);
+    for (const table of ["views", "events"])
+      expect(db.query("SELECT 1 FROM " + table + " WHERE page='run/9'").get()).toBeNull();
     const delta = await read(token, { seq, log });
     expect(delta.reset).toBe(false);
     expect(delta.removed).toEqual(["9"]);
@@ -82,4 +84,45 @@ test("drop a slow socket at the first queued batch", () => {
     "batch",
   );
   expect(code).toBe(1013);
+});
+
+test("a revoked registration, stale draft and disabled factory actions cannot write", async () => {
+  const db = new Database();
+  const app = start(db, 0);
+  try {
+    const data = sample(0);
+    data.runs[0].questionId = "initial";
+    app.publish(data);
+    const url = app.server.url.origin;
+    const ws: WebSocket = Reflect.construct(WebSocket, [
+      url.replace("http", "ws") + "/socket",
+      { headers: { Origin: url } },
+    ]);
+    await new Promise<void>((resolve) => (ws.onopen = () => resolve()));
+    let key = app.pair();
+    const call = (page: string, action = {}) =>
+      new Promise<Frame>((resolve, reject) => {
+        ws.onmessage = (e) => resolve(frame.parse(JSON.parse(String(e.data))));
+        ws.onclose = () => reject(Error("socket closed"));
+        ws.send(JSON.stringify({ v: 1, key, page, ...action }));
+      });
+    key = (await call("run/1")).token!;
+    const draft = { id: "1", questionId: "initial", text: "Use billing" };
+    expect((await call("run/1", { draft })).draft).toBe(draft.text);
+    const reg = (await call("settings", { work: { kind: "register" } })).workspace!.registration!;
+    data.runs[0].questionId = "next";
+    app.publish(data);
+    const stale = await call("run/1", { draft });
+    expect(stale.error).toContain("changed");
+    expect(stale.draft).toBeUndefined();
+    expect(
+      (await call("board", { factoryTask: { title: "Demo", description: "", ready: true } })).error,
+    ).toContain("disabled");
+    app.revoke(key);
+    expect((await fetch(url + "/github/callback?code=example&state=" + reg.state)).status).toBe(
+      400,
+    );
+  } finally {
+    app.server.stop(true);
+  }
 });

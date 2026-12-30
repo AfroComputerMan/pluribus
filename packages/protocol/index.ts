@@ -49,6 +49,7 @@ export const run = z.object({
   waiting: str.optional(),
   parked: z.boolean().optional(),
   waitingSince: str.optional(),
+  questionId: str.optional(),
   updated: str.optional(),
   model: str.optional(),
   historyOnly: z.boolean().optional(),
@@ -104,6 +105,7 @@ const label = str.trim().min(1).max(100);
 const named = z.object({ id, title: str });
 const project = z.object({ id, name: str, repo: str, github: z.boolean() });
 const task = named.extend({
+  creating: z.boolean().optional(),
   type: taskKind.optional(),
   run: str.optional(),
   project: id,
@@ -119,7 +121,7 @@ const workspace = z.object({
   protected: z.array(str),
   tasks: z.array(task),
   install: web.optional(),
-  registration: z.object({ manifest: str, state: str }).optional(),
+  registration: z.object({ manifest: str, state: str, repository: str.optional() }).optional(),
   error: str.optional(),
   loading: z.boolean().optional(),
   lastTask: id.optional(),
@@ -128,6 +130,7 @@ export type Workspace = z.infer<typeof workspace>;
 const work = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("move"),
+    from: z.enum(columns),
     run: str.min(1).max(200),
     status: z.enum([...columns, "Auto"]),
   }),
@@ -143,14 +146,30 @@ const work = z.discriminatedUnion("kind", [
     title: str.trim().min(1).max(200),
     description: str.max(6000),
   }),
-  z.object({ kind: z.literal("update"), id, status: z.enum(columns), text: str.max(4000) }),
+  z.object({
+    kind: z.literal("update"),
+    id,
+    from: z.enum(columns).optional(),
+    status: z.enum(columns).optional(),
+    text: str.max(4000),
+  }),
   z.object({ kind: z.literal("refresh") }),
   z.object({ kind: z.literal("register") }),
 ]);
 const actions = z.object({
   image: z.number().int().min(0).max(23).optional(),
   work: work.optional(),
-  draft: z.object({ id: str.max(200), text: str.max(6000) }).optional(),
+  draft: z
+    .object({
+      id: str.max(200),
+      questionId: str.max(250).optional(),
+      text: str.max(6000),
+      send: z.boolean().optional(),
+    })
+    .optional(),
+  factoryTask: z
+    .object({ title: str.trim().min(1).max(200), description: str.max(6000), ready: z.boolean() })
+    .optional(),
   add: z.object({ name: label, url: str.max(1500) }).optional(),
   check: label.optional(),
   remove: label.optional(),
@@ -172,6 +191,8 @@ export const request = actions.extend({
 export const frame = cursor.extend({
   v: z.literal(1),
   page: str,
+  factoryWrites: z.boolean().optional(),
+  sent: web.optional(),
   preview: str.regex(/^data:image\/webp;base64,/).optional(),
   token: str.optional(),
   workspace: workspace.optional(),

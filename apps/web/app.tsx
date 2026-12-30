@@ -50,13 +50,21 @@ const nav = [
 ] as const;
 const slug = (label: string) => label.toLowerCase().replace(/^(factory|task) /, "");
 const root = createRoot(document.getElementById("root")!);
-const route = () => location.hash.slice(1) || "home";
+const githubSetup = () => {
+  const params = new URLSearchParams(location.search);
+  return params.get("setup") === "github" || params.get("installed") === "github";
+};
+const route = () => (githubSetup() ? "settings" : location.hash.slice(1) || "home");
 let current: Frame | undefined,
   status = "";
 let lastReply = 0;
 const client = connect((view, message) => {
   if (view && !message) lastReply = Date.now();
   if (!view && current && message === "Connecting…" && route() !== "connect") return;
+  if (view?.page === "settings" && view.workspace && githubSetup()) {
+    history.replaceState(null, "", location.pathname + "#settings");
+    client.action({ work: { kind: view.workspace.install ? "refresh" : "register" } });
+  }
   current = view;
   status = message;
   render();
@@ -94,8 +102,10 @@ function Connect({ status }: { status: string }) {
         onSubmit={(e) => {
           e.preventDefault();
           const form = e.currentTarget;
-          history.replaceState(null, "", "#home");
-          client.visit("home");
+          if (!githubSetup()) {
+            history.replaceState(null, "", "#home");
+            client.visit("home");
+          }
           client.pair(form.address.value.trim(), form.code.value.trim());
         }}
       >
@@ -448,7 +458,7 @@ function Detail({ run: r, grading }: { run: Run; grading?: string }) {
         <section>
           {r.waiting && (
             <Answer
-              key={r.waitingSince ?? r.id}
+              key={r.id}
               run={r}
               saved={current?.draft}
               question={question?.text ?? r.waiting}
@@ -539,6 +549,12 @@ function Answer({ run, saved, question }: { run: Run; saved?: string; question: 
   const [text, edit] = useState<string>();
   const [copied, copy] = useState("");
   const value = text ?? saved ?? "";
+  const [sending, send] = useState(false);
+  useEffect(() => {
+    if (current?.sent || current?.error || status) send(false);
+  }, [current?.sent, current?.error, status]);
+  const [editing, start] = useState(run.questionId);
+  const changed = text !== undefined && editing !== run.questionId;
 
   return (
     <section className="answer">
@@ -554,6 +570,7 @@ function Answer({ run, saved, question }: { run: Run; saved?: string; question: 
           maxLength={6000}
           value={value}
           onChange={(e) => {
+            if (text === undefined) start(run.questionId);
             edit(e.target.value);
             copy("");
           }}
@@ -562,12 +579,41 @@ function Answer({ run, saved, question }: { run: Run; saved?: string; question: 
       </label>
       <button
         className="primary"
-        disabled={value === (saved ?? "") || !!status}
-        onClick={() => client.action({ draft: { id: run.id, text: value } })}
+        disabled={changed || value === (saved ?? "") || !!status}
+        onClick={() =>
+          client.action({ draft: { id: run.id, questionId: run.questionId, text: value } })
+        }
       >
         Save draft
       </button>
-      {saved && saved === value && <p>Saved in Pluribus. Not sent.</p>}
+      {changed ? (
+        <p role="alert">
+          The question changed. Your text is still here.
+          <button onClick={() => start(run.questionId)}>Use for this question</button>
+        </p>
+      ) : (
+        current?.error && <p role="alert">{current.error}</p>
+      )}
+      {current?.sent ? (
+        <a target="_blank" rel="noreferrer" href={current.sent}>
+          Answer posted ↗
+        </a>
+      ) : current?.factoryWrites ? (
+        <button
+          disabled={changed || sending || !!status || !value.trim()}
+          onClick={() => {
+            if (!confirm("Post your answer to the factory issue?")) return;
+            send(true);
+            client.action({
+              draft: { id: run.id, questionId: run.questionId, text: value, send: true },
+            });
+          }}
+        >
+          {sending ? "Sending…" : "Send answer"}
+        </button>
+      ) : (
+        saved && saved === value && <p>Saved in Pluribus. Not sent.</p>
+      )}
       {run.issue && (
         <>
           <button

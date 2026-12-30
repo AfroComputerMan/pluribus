@@ -75,6 +75,11 @@ and use **Copy answer** and **Open issue** to post it yourself.
 
 For a separate server behind HTTPS, set `PUBLIC_SERVER_URL` to its external
 origin so GitHub can return the browser to the server after registration.
+For a private organization app, set `GITHUB_APP_REPOSITORY=org/repo` on the combined
+server and open `/?setup=github#settings` on a paired device. Choose only that
+repository on GitHub. Pluribus filters installations to that repository and
+adds its project with issue publishing off.
+
 For optional issue creation, use **GitHub repositories → Register GitHub App**,
 approve the private app on GitHub, install it on selected repositories and
 refresh the list. Enable issue creation per project in Factory settings.

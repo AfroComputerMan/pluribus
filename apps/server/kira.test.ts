@@ -13,6 +13,7 @@ test("an empty or failed source keeps the last handover and warns", async () => 
     comments: {
       nodes: [
         {
+          id: "sample-comment",
           body: "Which color?\n**My pick:** Blue\n<!-- factory:handover -->",
           createdAt: "2026-01-01T00:00:00Z",
         },
@@ -34,6 +35,15 @@ test("an empty or failed source keeps the last handover and warns", async () => 
   const snapshot = await kira("sample", db, read, "/nonexistent");
   expect(snapshot.runs[0]).toMatchObject({
     waiting: "My pick: Blue",
+    questionId: "sample-comment",
+    events: [
+      {
+        stage: "Needs info",
+        text: "Which color?\n**My pick:** Blue",
+        gate: true,
+        at: "2026-01-01T00:00:00Z",
+      },
+    ],
     waitingSince: "2026-01-01T00:00:00Z",
     note: "Which color?\n**My pick:** Blue",
     noteAt: "2026-01-01T00:00:00Z",
@@ -76,10 +86,9 @@ test("an unpriced worker keeps the merge, without reporting partial spend", asyn
           commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
           comments: {
             nodes: [
-              { createdAt: "2026-01-01T09:00:00Z", body: "VERDICT: APPROVE" },
               {
-                createdAt: "2026-01-01T09:02:00Z",
-                body: "All changes applied.",
+                createdAt: "2026-01-01T09:00:00Z",
+                body: "## Review — Round 4\nReviewer: sample model\nReviewed head: abc\nVERDICT: APPROVE\nNo issues found.",
                 author: { login: "sample-factory-agent" },
               },
               {
@@ -123,8 +132,8 @@ test("an unpriced worker keeps the merge, without reporting partial spend", asyn
     checks: "https://github.com/sample/example/pull/6/checks",
     ci: "SUCCESS",
     branch: "issue-5-sample",
-    note: "All changes applied.",
-    noteAt: "2026-01-01T09:02:00Z",
+    note: "VERDICT: APPROVE",
+    noteAt: "2026-01-01T09:00:00Z",
   });
   expect(result.runs[0]?.events[1]).toMatchObject({ stage: "Review", duration: 1800 });
   expect(result.runs[0]?.events[0]?.text).toBe("An agent claimed the issue.");

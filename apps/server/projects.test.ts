@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { projects } from "./projects";
+import { projects, checkTarget } from "./projects";
 test("project tasks stay local by default and record transitions across restarts", async () => {
   const db = new Database();
   const board = projects(db);
@@ -12,7 +12,13 @@ test("project tasks stay local by default and record transitions across restarts
     title: "Confirm totals",
     description: "Review tax",
   });
-  await board.perform({ kind: "update", id: 1, status: "Review", text: "Ready for checks" });
+  await board.perform({
+    kind: "update",
+    id: 1,
+    from: "Backlog",
+    status: "Review",
+    text: "Ready for checks",
+  });
   await expect(
     board.perform({
       kind: "task",
@@ -22,9 +28,13 @@ test("project tasks stay local by default and record transitions across restarts
       description: "",
     }),
   ).rejects.toThrow();
+  await board.perform({ kind: "update", id: 1, text: "Another device" });
+  await expect(
+    board.perform({ kind: "update", id: 1, from: "Backlog", status: "Done", text: "Outdated" }),
+  ).rejects.toThrow();
   const saved = projects(db).view(true).tasks[0];
   expect(saved.status).toBe("Review");
-  expect(saved.updates.at(-1)?.text).toContain("Ready for checks");
+  expect(saved.updates.at(-2)?.text).toContain("Ready for checks");
   expect(saved.issue).toBeUndefined();
   await expect(board.perform({ kind: "mode", project: 1, github: true })).rejects.toThrow();
 });
@@ -49,7 +59,7 @@ test("a manual board move survives source refresh without rewriting the live sta
     description: "",
   });
   await board.perform({ kind: "link", id: 1, run: live.id });
-  await board.perform({ kind: "move", run: live.id, status: "Done" });
+  await board.perform({ kind: "move", run: live.id, from: "In progress", status: "Done" }, live);
   const reopened = projects(db);
   const tasks = reopened.view(true).tasks;
   expect(tasks[0].run).toEqual(live.id);
@@ -59,8 +69,40 @@ test("a manual board move survives source refresh without rewriting the live sta
     ci: "SUCCESS",
     branch: live.branch,
   });
-  await reopened.perform({ kind: "move", run: live.id, status: "Auto" });
+  await reopened.perform({ kind: "move", run: live.id, from: "Done", status: "Auto" }, live);
   expect(reopened.cards([live], tasks)?.[0].status).toBe("In progress");
   await reopened.perform({ kind: "link", id: 1, run: "" });
   expect(reopened.view(true).tasks[0].run).toBeUndefined();
+});
+
+test("private organization registration targets one repository and rejects an unrelated callback", async () => {
+  const board = projects(new Database(), "orchard/shop");
+  const reg = board.registration("https://board.example", () => true);
+  expect(reg.repository).toBe("orchard/shop");
+  expect(JSON.parse(reg.manifest)).toMatchObject({
+    public: false,
+    default_permissions: { issues: "write" },
+    setup_url: "https://board.example/?installed=github#settings",
+    redirect_url: "https://board.example/github/callback",
+  });
+  expect(
+    (
+      await board.callback(
+        new URL("https://board.example/github/callback?state=wrong&code=example"),
+      )
+    ).status,
+  ).toBe(400);
+  expect(() => projects(new Database(), "../shop")).toThrow();
+});
+
+test("repository identity survives renames and missing protection always blocks writes", async () => {
+  const lookup = async (name: string) => ({ id: name.endsWith("/store") ? 4 : 9, repo: name });
+  await expect(checkTarget(["old/store"], "new/store", 4, lookup)).rejects.toThrow();
+  await expect(checkTarget([], "new/app", 9, lookup)).rejects.toThrow();
+  await expect(
+    checkTarget(["old/store"], "new/app", 9, async () => {
+      throw Error();
+    }),
+  ).rejects.toThrow();
+  await checkTarget(["old/store"], "new/app", 9, lookup);
 });

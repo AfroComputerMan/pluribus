@@ -146,16 +146,18 @@ export function Metrics({ data }: { data: Frame }) {
     filtered.filter((r) => r.merged && localDay(r.merged) === d.toDateString()),
   );
   const rows = groups.flat();
+  const issues = new Map(rows.map((r) => [r.issue ?? r.id, r]));
+  const handovers = (r: Run) => (issues.get(r.issue ?? r.id) === r ? r.handovers : undefined);
   const price: Stat = [data.meta.costLabel || "List price", (r) => r.cost, "$"],
     per: Stat = ["Cost per priced PR", (r) => r.cost, "$", "mean"],
     hours: Stat = ["Hours to merge", (r) => r.hours, "h", "mean"],
     turns: Stat = ["Turns per PR", (r) => r.turns, "", "mean"],
     rounds: Stat = ["Review rounds per PR", (r) => r.rounds, "", "mean"],
     merged: Stat = ["Merged PRs", () => 1],
-    handover: Stat = ["Handovers", (r) => r.handovers],
+    handover: Stat = ["Handovers", handovers],
     auto: Stat = [
       "No handover",
-      (r) => (r.handovers == null ? undefined : r.handovers ? 0 : 100),
+      (r) => (handovers(r) == null ? undefined : r.handovers ? 0 : 100),
       "%",
       "mean",
     ],
@@ -230,7 +232,9 @@ export function Metrics({ data }: { data: Frame }) {
             <b>{stat[0]}</b>
             <h2>{fmt(value(rows, stat), stat[2])}</h2>
             <small>
-              {rows.filter((r) => stat[1](r) != null).length} of {rows.length} PRs tracked
+              {rows.filter((r) => stat[1](r) != null).length} of{" "}
+              {stat === auto || stat === handover ? issues.size + " issues" : rows.length + " PRs"}{" "}
+              tracked
             </small>
           </section>
         ))}

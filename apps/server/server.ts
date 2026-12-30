@@ -1,7 +1,8 @@
 import { designImages } from "./design";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { projects } from "./projects";
+import { projects, resolveRepo } from "./projects";
+import { factoryWrite } from "./factory-write";
 import { connectors } from "./connectors";
 import { grade } from "./grade";
 import { Database } from "bun:sqlite";
@@ -11,6 +12,8 @@ import { randomBytes, createHash } from "node:crypto";
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 type Client = {
   error?: string;
+  sent?: string;
+  posting?: boolean;
   lastTask?: number;
   registration?: NonNullable<Frame["workspace"]>["registration"];
   hash: string;
@@ -27,6 +30,7 @@ export function start(
   web?: (req: Request) => Response,
   origin?: string,
   detail?: (run: Run) => Promise<Run>,
+  evaluate = grade,
 ) {
   db.run("CREATE TABLE IF NOT EXISTS identity(id TEXT PRIMARY KEY)");
   db.run(
@@ -75,7 +79,12 @@ export function start(
   );
   let ready = current.has("runs");
   let offline = ready;
+  const gradeKey = (r: Run) => r.pr ?? r.thread ?? "run:" + r.id;
+  for (const r of current.get("scorers")?.runs ?? [])
+    db.run("UPDATE OR IGNORE grades SET id=? WHERE id=?", [gradeKey(r), r.id]);
   let grading: string | undefined;
+  let gradeError: { page: string; message: string } | undefined;
+  const complete = (r?: Run) => r && !r.events.some((e) => e.stage === "Source");
   const loading = new Set<string>();
   const full = new Map<string, Run>();
   const images = new Map<string, string[]>();
@@ -103,12 +112,20 @@ export function start(
   }
   async function expand(page: string) {
     const base = current.get(page)?.runs[0];
-    if (!detail || !base || loading.has(page) || !source || (base.merged && full.has(page))) return;
+    if (
+      !detail ||
+      !base ||
+      loading.has(page) ||
+      !source ||
+      (base.merged && complete(full.get(page)))
+    )
+      return;
     loading.add(page);
     try {
       const r = await detail(base);
       if (
         current.get(page)?.runs[0]?.updated === r.updated &&
+        current.get(page)?.runs[0]?.pr === r.pr &&
         JSON.stringify(full.get(page)?.events) !== JSON.stringify(r.events)
       ) {
         full.set(page, r);
@@ -124,31 +141,77 @@ export function start(
   }
   function stale() {
     offline = true;
+    board.protect([]);
     for (const ws of clients) sync(ws);
   }
   async function judge(page: string) {
     const r = full.get(page) ?? current.get(page)?.runs[0];
-    if (!r || grading?.startsWith("Grading")) return;
-    if (loading.has(page) || (detail && !full.has(page))) {
-      grading = "Wait for the conversation to load, then retry.";
+    if (!r || grading === page) return;
+    if (grading) {
+      gradeError = { page, message: "Another run is being graded. Try again shortly." };
       notify(page);
       return;
     }
-    grading = "Grading " + r.id;
-    notify(page);
+    if (loading.has(page) || (detail && !complete(full.get(page)))) {
+      gradeError = { page, message: "Wait for the conversation to load, then retry." };
+      notify(page);
+      void expand(page);
+      return;
+    }
+    grading = page;
+    gradeError = undefined;
     try {
-      const scores = await grade(r);
-      db.run("INSERT OR REPLACE INTO grades VALUES(?,?)", [r.id, JSON.stringify(scores)]);
-      grading = undefined;
+      notify(page);
+      const scores = await evaluate(r);
+      db.run("INSERT OR REPLACE INTO grades VALUES(?,?)", [gradeKey(r), JSON.stringify(scores)]);
       if (source) publish(source);
     } catch {
-      grading = "Grading unavailable. Check subscription and transcript evidence.";
+      gradeError = {
+        page,
+        message: "Could not grade this run. Check subscription and transcript evidence.",
+      };
+    } finally {
+      grading = undefined;
+      notify(page);
     }
-    notify(page);
+  }
+  let protectedRepos: string[] = [];
+  const enabled = () =>
+    process.env.FACTORY_WRITES === "1" &&
+    !offline &&
+    !!process.env.FACTORY_PATH &&
+    !!source?.newIssue &&
+    protectedRepos.length > 0;
+  async function post(ws: Socket, action: Parameters<typeof factoryWrite>[1]) {
+    const { page, hash } = ws.data;
+    if (ws.data.posting) return;
+    ws.data.posting = true;
+    try {
+      if (!enabled()) throw Error("Factory writes disabled.");
+      const repos = protectedRepos;
+      const targets = await Promise.all(repos.map(resolveRepo)).catch(() => []);
+      const target = targets.at(-1);
+      if (
+        !target ||
+        !targets.slice(0, -1).some((r) => r.id === target.id) ||
+        repos !== protectedRepos ||
+        !enabled() ||
+        !valid.get(hash, Date.now())
+      )
+        throw Error("Unable to verify the factory repository.");
+      const sent = await factoryWrite(target, action);
+      if (ws.data.page === page) ws.data.sent = sent;
+    } catch (e) {
+      if (ws.data.page === page)
+        ws.data.error = e instanceof Error ? e.message : "Factory unavailable.";
+    } finally {
+      ws.data.posting = false;
+      if (clients.has(ws)) sync(ws);
+    }
   }
   function draftId(page: string) {
     const r = current.get(page)?.runs[0];
-    return r?.waitingSince ? page + "/" + r.waitingSince : page;
+    return page + "/" + (r?.questionId ?? "");
   }
   function sync(ws: Socket, token?: string, pong?: number, preview?: string) {
     const { page, since, hash } = ws.data;
@@ -255,6 +318,8 @@ export function start(
         meta,
         token,
         devices,
+        factoryWrites: enabled(),
+        sent: ws.data.sent,
         workspace,
         tasks,
         questions,
@@ -266,7 +331,12 @@ export function start(
         integrations: page === "connectors" ? integrations : undefined,
         pong,
         preview,
-        grading: page.startsWith("run/") ? grading : undefined,
+        grading:
+          grading === page
+            ? "Grading " + page.slice(4)
+            : gradeError?.page === page
+              ? gradeError.message
+              : undefined,
         runs:
           (expanded || images.has(page)) && runs[0]
             ? [{ ...runs[0], images: images.get(page), events: expanded?.events ?? runs[0].events }]
@@ -291,13 +361,18 @@ export function start(
     input = factory.parse(input);
     const first = !source;
     source = input;
-    board.protect([
-      ...(input.definition?.repositories ?? []),
-      ...(input.newIssue
-        ? [new URL(input.newIssue).pathname.split("/").slice(1, 3).join("/")]
-        : []),
-    ]);
-    if (first)
+    const names =
+      !input.definition?.repositories.length || input.definition.warning
+        ? []
+        : [
+            ...input.definition.repositories,
+            ...(input.newIssue
+              ? [new URL(input.newIssue).pathname.split("/").slice(1, 3).join("/")]
+              : []),
+          ];
+    if (JSON.stringify(names) !== JSON.stringify(protectedRepos)) protectedRepos = names;
+    const protectionChanged = board.protect(names);
+    if (first || protectionChanged)
       void board.refresh().then(() => {
         for (const c of clients)
           if (["home", "settings", "board"].includes(c.data.page.split("/")[0])) sync(c);
@@ -320,7 +395,7 @@ export function start(
         .all()
         .map((g) => [g.id, JSON.parse(g.data)]),
     );
-    for (const r of runs) r.scores = scores.get(r.id);
+    for (const r of runs) r.scores = scores.get(gradeKey(r));
     const views = new Map<string, Factory>();
     const list = runs
       .filter((r) => !r.historyOnly)
@@ -353,6 +428,7 @@ export function start(
             cost,
             hours,
             handovers,
+            issue,
             lane,
             model,
             turns,
@@ -368,6 +444,7 @@ export function start(
             cost,
             hours,
             handovers,
+            issue,
             lane,
             model,
             turns,
@@ -395,10 +472,18 @@ export function start(
           page === "scorers" ? runs.filter((r) => r.scores).map((r) => ({ ...r, events: [] })) : [],
       });
     views.set("self-improvement", { ...meta, proposals, runs: [] });
-    for (const r of runs) if (!r.historyOnly) views.set("run/" + r.id, { ...meta, runs: [r] });
-    for (const page of current.keys()) if (!views.has(page)) views.set(page, { ...meta, runs: [] });
+    for (const r of runs)
+      if (!r.historyOnly) {
+        if (r.waiting) r.questionId ??= r.waitingSince ?? digest(r.waiting);
+        views.set("run/" + r.id, { ...meta, runs: [r] });
+      }
+    const gone = [...current.keys()].filter((page) => !views.has(page));
     const changed = new Set<string>();
     db.transaction(() => {
+      for (const page of gone) {
+        db.run("DELETE FROM views WHERE page=?", [page]);
+        db.run("DELETE FROM events WHERE page=?", [page]);
+      }
       for (const [page, view] of views) {
         const prev = current.get(page);
         const old = new Map(prev?.runs.map((r) => [r.id, JSON.stringify(r)]));
@@ -423,12 +508,22 @@ export function start(
           "DELETE FROM events WHERE page=? AND seq <= (SELECT seq FROM events WHERE page=? ORDER BY seq DESC LIMIT 1 OFFSET 100)",
           [page, page],
         );
-        if (prev?.runs[0]?.updated !== view.runs[0]?.updated || !view.runs.length)
+        if (
+          prev?.runs[0]?.updated !== view.runs[0]?.updated ||
+          prev?.runs[0]?.pr !== view.runs[0]?.pr ||
+          !view.runs.length
+        )
           full.delete(page);
         if (prev?.runs[0]?.updated !== view.runs[0]?.updated) images.delete(page);
         changed.add(page);
       }
     })();
+    for (const page of gone) {
+      current.delete(page);
+      full.delete(page);
+      images.delete(page);
+      changed.add(page);
+    }
     for (const [page, view] of views) current.set(page, view);
 
     ready = true;
@@ -445,8 +540,7 @@ export function start(
         changed.has("self-improvement")
       )
         sync(ws);
-      if (ws.data.page.startsWith("run/") && !grading?.startsWith("Grading"))
-        void expand(ws.data.page);
+      if (ws.data.page.startsWith("run/") && grading !== ws.data.page) void expand(ws.data.page);
     }
   }
   const server = Bun.serve<Client>({
@@ -497,6 +591,16 @@ export function start(
         if (token) notify("settings");
         clients.add(ws);
         const a = parsed.data;
+        if (!a.heartbeat) ws.data.sent = undefined;
+        if (!token && a.factoryTask) {
+          if (page !== "board" || !enabled()) {
+            ws.data.error = "Factory writes disabled.";
+            sync(ws);
+            return;
+          }
+          void post(ws, { kind: "issue", ...a.factoryTask });
+          return;
+        }
         if (!token && a.image !== undefined && page.startsWith("run/")) {
           void gallery(page, a.image).then((image) => {
             if (ws.data.page === page && clients.has(ws)) {
@@ -523,6 +627,7 @@ export function start(
             try {
               ws.data.registration = board.registration(
                 process.env.PUBLIC_SERVER_URL || (web && origin) || server.url.origin,
+                () => !!valid.get(hash, Date.now()),
               );
             } catch {
               ws.data.error = "GitHub App already registered.";
@@ -530,28 +635,53 @@ export function start(
             sync(ws);
           } else {
             void board
-              .perform(a.work)
+              .perform(
+                a.work,
+                a.work.kind === "move" ? current.get("run/" + a.work.run)?.runs[0] : undefined,
+              )
               .then((id) => {
                 if (id) ws.data.lastTask = id;
                 for (const c of clients)
                   if (c === ws || c.data.page.startsWith("board") || a.work?.kind !== "move")
                     sync(c);
               })
-              .catch(() => {
-                ws.data.error = "Could not save. Check the name and repository access.";
+              .catch((e) => {
+                ws.data.error =
+                  e.message === "Status changed"
+                    ? "Status changed on another device. Review the move and try again."
+                    : "Could not save. Check the name and repository access.";
                 sync(ws);
               });
           }
           return;
         }
-        if (
-          !token &&
-          a.draft &&
-          page === "run/" + a.draft.id &&
-          current.get(page)?.runs[0]?.waiting
-        ) {
+        if (!token && a.draft) {
+          const r = current.get(page)?.runs[0];
+          if (
+            page !== "run/" + a.draft.id ||
+            !r?.waiting ||
+            !r.questionId ||
+            r.questionId !== a.draft.questionId
+          ) {
+            ws.data.error = "The question changed. Your text was not saved.";
+            sync(ws);
+            return;
+          }
           db.run("INSERT OR REPLACE INTO drafts VALUES(?,?)", [draftId(page), a.draft.text]);
-          notify(page);
+          if (a.draft.send) {
+            const gate = r.events.findLast((e) => e.gate && e.at === r.waitingSince);
+            if (!enabled() || !gate) {
+              ws.data.error = "Factory sending disabled or question unavailable.";
+              sync(ws);
+              return;
+            }
+            void post(ws, {
+              kind: "answer",
+              issue: Number(r.id),
+              question: gate.text,
+              answer: a.draft.text,
+            });
+          } else notify(page);
           return;
         }
         if (!token && page === "connectors" && (a.add || a.check || a.remove) && source) {

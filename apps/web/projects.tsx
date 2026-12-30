@@ -15,6 +15,8 @@ import {
   Factory,
   SquareCheck,
   MessagesSquare,
+  Ellipsis,
+  PauseCircle,
   Activity,
   Github,
   ListChecks,
@@ -41,6 +43,10 @@ const taskLink = (id: number) => "#board/" + id;
 function GithubSetup({ data, action }: Props) {
   const w = data.workspace!;
   const reg = w.registration;
+  const org = reg?.repository?.split("/")[0];
+  const base = org
+    ? "https://github.com/organizations/" + encodeURIComponent(org)
+    : "https://github.com";
   return (
     <div className="pm-setup">
       <strong>
@@ -49,16 +55,19 @@ function GithubSetup({ data, action }: Props) {
       </strong>
       {reg && !w.install ? (
         <form
-          action={"https://github.com/settings/apps/new?state=" + encodeURIComponent(reg.state)}
+          action={base + "/settings/apps/new?state=" + encodeURIComponent(reg.state)}
           method="post"
           target="_blank"
           rel="noreferrer"
         >
+          {reg.repository && <span>Choose only {reg.repository} during installation.</span>}
           <input type="hidden" name="manifest" value={reg.manifest} />
           <button className="pm-outline">
             Continue on GitHub <ArrowUpRight />
           </button>
         </form>
+      ) : w.connected.length ? (
+        <span>Connected · {w.connected.join(", ")}</span>
       ) : w.install ? (
         <a href={w.install} target="_blank" rel="noreferrer">
           Install GitHub App <ArrowUpRight />
@@ -232,8 +241,10 @@ function Board({ data, action, items }: { items: Card[] } & Props) {
   const [over, highlight] = useState<Status>();
   function move(card: Card, status: Status | "Auto") {
     if (card.status === status) return;
-    if ("stage" in card) action({ work: { kind: "move", run: card.id, status } });
-    else if (status !== "Auto") action({ work: { kind: "update", id: card.id, status, text: "" } });
+    if ("stage" in card)
+      action({ work: { kind: "move", run: card.id, from: card.status, status } });
+    else if (status !== "Auto")
+      action({ work: { kind: "update", id: card.id, from: card.status, status, text: "" } });
   }
   return (
     <div className="pm-board">
@@ -298,6 +309,22 @@ function Board({ data, action, items }: { items: Card[] } & Props) {
                     </span>
                     <b>{c.title}</b>
                   </a>
+                  <label className="pm-move" title={"Move " + key}>
+                    <Ellipsis />
+                    <select
+                      aria-label={"Move " + key + " · " + c.title}
+                      value={col}
+                      onChange={(e) => move(c, e.target.value as Status | "Auto")}
+                    >
+                      {columns.map((s) => (
+                        <option key={s}>{s}</option>
+                      ))}
+                      {live && <option value="Auto">Follow factory</option>}
+                    </select>
+                  </label>
+                  {!live && c.creating && (
+                    <p className="pm-unconfirmed">GitHub issue unconfirmed</p>
+                  )}
                   {update && (
                     <>
                       <p className="pm-note">{update.text}</p>
@@ -311,16 +338,6 @@ function Board({ data, action, items }: { items: Card[] } & Props) {
                     </a>
                   )}
                   {run && <Evidence run={run} />}
-                  <select
-                    aria-label={"Move " + key + " · " + c.title}
-                    value={col}
-                    onChange={(e) => move(c, e.target.value as Status | "Auto")}
-                  >
-                    {columns.map((s) => (
-                      <option key={s}>{s}</option>
-                    ))}
-                    {live && <option value="Auto">Follow factory</option>}
-                  </select>
                 </div>
               );
             })}
@@ -343,7 +360,13 @@ export function Projects(props: Props) {
   const destination = project ?? w?.projects[0];
   const [panel, show] = useState<"project" | "task" | "setup">();
   const [repo, choose] = useState("");
-  const [pending, wait] = useState<{ before: Workspace; project?: string; updates?: number }>();
+  const [pending, wait] = useState<{
+    before: Workspace;
+    project?: string;
+    note?: string;
+    status?: Status;
+  }>();
+  const [edit, setEdit] = useState<{ from: Status; status: Status }>();
   const dialog = useRef<HTMLDialogElement>(null);
   const updateForm = useRef<HTMLFormElement>(null);
   function pick(id: number) {
@@ -358,6 +381,7 @@ export function Projects(props: Props) {
   useEffect(() => {
     if (!w || !pending || w === pending.before) return;
     if (data.error) {
+      if (pending.note !== undefined) setEdit(undefined);
       wait(undefined);
       return;
     }
@@ -368,9 +392,19 @@ export function Projects(props: Props) {
       show(panel === "setup" ? "task" : undefined);
       choose("");
       if (panel !== "setup") location.hash = "#board";
-    } else if (pending.updates !== undefined) {
-      if (!task || task.updates.length === pending.updates) return;
+    } else if (pending.note !== undefined) {
+      if (!task) return;
+      const start = pending.before.tasks.find((t) => t.id === task.id)?.updates.length;
+      const updates = task.updates.slice(start);
+      if (
+        !updates.length ||
+        (pending.status && task.status !== pending.status) ||
+        (pending.note &&
+          !updates.some((u) => u.text === pending.note || u.text.endsWith(" · " + pending.note)))
+      )
+        return;
       updateForm.current?.reset();
+      setEdit(undefined);
     } else {
       if (!w.lastTask || pending.before.lastTask === w.lastTask) return;
       show(undefined);
@@ -386,12 +420,14 @@ export function Projects(props: Props) {
   }, [task, key]);
   if (!w) return null;
   const tasks = w.tasks.filter((t) => t.project === project?.id);
-  const items = project ? tasks : (data.cards ?? []);
+  const parked = project ? [] : (data.cards?.filter((r) => r.parked) ?? []);
+  const items = project ? tasks : (data.cards?.filter((r) => !r.parked) ?? []);
   const done = items.filter((t) => t.status === columns[3]).length;
   const busy = !!pending;
   const selectedTask = tasks.find((t) => t.id === Number(localStorage.getItem(key + ":task")));
   function close() {
     if (id) location.hash = "#board";
+    setEdit(undefined);
     show(undefined);
     wait(undefined);
     choose("");
@@ -416,6 +452,7 @@ export function Projects(props: Props) {
         {home ? <h2>Projects</h2> : <h1>Task board</h1>}
         <div className="space" />
         {!home && picker(true)}
+        {data.factoryWrites && data.page === "board" && !project && <FactoryTask {...props} />}
         <button className="primary" onClick={() => show(destination ? "task" : "setup")}>
           <Plus />
           New task
@@ -484,6 +521,20 @@ export function Projects(props: Props) {
             {!project && <span>Moves only change this board.</span>}
             {selectedTask && <a href={taskLink(selectedTask.id)}>Resume #{selectedTask.id}</a>}
           </div>
+          {!!parked.length && (
+            <details className="pm-parked">
+              <summary>
+                <PauseCircle />
+                Parked · no question ({parked.length})<ChevronDown />
+              </summary>
+              {parked.map((r) => (
+                <a key={r.id} href={"#run/" + r.id}>
+                  <code>{keyOf(r)}</code>
+                  {r.title}
+                </a>
+              ))}
+            </details>
+          )}
           <Board {...props} items={items} />
           {project && (
             <details>
@@ -611,6 +662,11 @@ export function Projects(props: Props) {
               <p>
                 {project?.name} · #{task.id}
               </p>
+              {task.creating && (
+                <p className="pm-unconfirmed" role="status">
+                  Issue creation is unconfirmed. Check GitHub before creating another task.
+                </p>
+              )}
               {task.issue && (
                 <a href={task.issue} target="_blank" rel="noreferrer">
                   <Github />
@@ -661,20 +717,36 @@ export function Projects(props: Props) {
                   e.preventDefault();
                   const f = new FormData(e.currentTarget);
                   const text = String(f.get("text")).trim();
-                  const status = columns.find((c) => c === f.get("status"));
-                  if (!status || (status === task.status && !text)) return;
-                  wait({ before: w, updates: task.updates.length });
-                  action({ work: { kind: "update", id: task.id, status, text } });
+                  const move =
+                    edit && edit.from === task.status && edit.from !== edit.status
+                      ? edit
+                      : undefined;
+                  if (!move && !text) return;
+                  wait({ before: w, note: text, status: move?.status });
+                  action({ work: { kind: "update", id: task.id, text, ...move } });
                 }}
               >
                 <label>
                   Status
-                  <select key={task.status} name="status" defaultValue={task.status}>
+                  <select
+                    key={task.status}
+                    disabled={busy}
+                    name="status"
+                    value={edit?.from === task.status ? edit.status : task.status}
+                    onChange={(e) =>
+                      setEdit({ from: task.status, status: e.target.value as Status })
+                    }
+                  >
                     {columns.map((c) => (
                       <option key={c}>{c}</option>
                     ))}
                   </select>
                 </label>
+                {edit && edit.from !== task.status && (
+                  <p role="status">
+                    Status changed to {task.status}. Choose a status again or save just the note.
+                  </p>
+                )}
                 <label>
                   Update
                   <textarea disabled={busy} name="text" rows={3} maxLength={4000} />
@@ -696,5 +768,61 @@ export function Projects(props: Props) {
         {w.error && <p role="alert">{w.error}</p>}
       </dialog>
     </section>
+  );
+}
+
+function FactoryTask({ data, action }: Props) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [ready, setReady] = useState(false);
+  const [pending, wait] = useState(false);
+  useEffect(() => {
+    if (data.error || data.sent) wait(false);
+  }, [data.sent, data.error]);
+  const label = ready ? "Create issue and start agent" : "Create issue";
+  return (
+    <>
+      <button onClick={() => dialog.current?.showModal()}>New factory task</button>
+      <dialog ref={dialog} aria-label="New factory task">
+        <button onClick={() => dialog.current?.close()}>Close</button>
+        {data.sent ? (
+          <a href={data.sent} target="_blank" rel="noreferrer">
+            Open created issue ↗
+          </a>
+        ) : (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (pending || !confirm(label + " in " + data.meta.name + "?")) return;
+              const form = new FormData(e.currentTarget);
+              wait(true);
+              action({
+                factoryTask: {
+                  title: String(form.get("title")).trim(),
+                  description: String(form.get("description")),
+                  ready,
+                },
+              });
+            }}
+          >
+            <label>
+              Title
+              <input name="title" required pattern=".*\S.*" maxLength={200} />
+            </label>
+            <label>
+              Description
+              <textarea name="description" rows={5} maxLength={6000} />
+            </label>
+            <label className="pm-mode">
+              <input type="checkbox" checked={ready} onChange={(e) => setReady(e.target.checked)} />
+              Ready for agent
+            </label>
+            <button className="primary" disabled={pending}>
+              {pending ? "Creating…" : label}
+            </button>
+            {data.error && <p role="alert">{data.error}</p>}
+          </form>
+        )}
+      </dialog>
+    </>
   );
 }

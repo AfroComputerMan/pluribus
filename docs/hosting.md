@@ -189,6 +189,12 @@ For custom connectors, optionally set `CONNECTOR_DIR` in the same file to
 the absolute path of a separate, writable definition directory outside the
 project checkout. Keep this directory private.
 
+Factory writes are disabled by default. Only an operator setting
+`FACTORY_WRITES=1` in the private service environment enables the explicit
+Send answer and Create issue actions. Keep it unset for a read-only factory.
+A queued issue can start an agent. The existing factory bot login must
+be valid. Pluribus does not renew that login.
+
 The [restart script](../deploy/restart.sh) needs Linux procfs, Python 3 with
 pidfd support, Bash, flock, setsid, nohup, jq, curl, Bun and the Tailscale
 binaries. It reuses the dedicated daemon or starts it from saved state if
@@ -199,6 +205,7 @@ app reconnects on the tailnet. Run the command again after a container restart
 or code update. There is no automatic startup or crash supervisor.
 
 If the script rejects a PID, inspect `web.pid` against the running processes.
+The checkout, port and factory path must match the running process.
 Only after confirming the original web process is gone, move the stale PID
 file aside. For a node or route error, inspect the dedicated socket with the
 status commands below. Check `web.log` and `tailscale/daemon.log` privately.

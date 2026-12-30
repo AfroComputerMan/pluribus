@@ -10,10 +10,10 @@ fail() { echo "$1" >&2; exit 1; }
 exec 9>"$state/restart.lock"
 flock -n 9 || fail "Another restart is in progress."
 
-unset PORT CLIENT_ORIGIN FACTORY_PATH DEFINITION_PATH CONNECTOR_DIR SERVER_URL
+unset PORT CLIENT_ORIGIN FACTORY_PATH DEFINITION_PATH CONNECTOR_DIR SERVER_URL GITHUB_APP_REPOSITORY FACTORY_WRITES
 while IFS='=' read -r key value || [[ -n "$key" ]]; do
   case "$key" in
-    PORT|CLIENT_ORIGIN|FACTORY_PATH|DEFINITION_PATH|CONNECTOR_DIR) export "$key=$value" ;;
+    PORT|CLIENT_ORIGIN|FACTORY_PATH|DEFINITION_PATH|CONNECTOR_DIR|GITHUB_APP_REPOSITORY|FACTORY_WRITES) export "$key=$value" ;;
     ''|'#'*) ;;
     *) fail "Unexpected setting in service.env." ;;
   esac
@@ -55,10 +55,12 @@ except ProcessLookupError:
     sys.exit(0)
 proc = Path("/proc") / raw
 args = (proc / "cmdline").read_bytes().split(b"\0")
+env = (proc / "environ").read_bytes().split(b"\0")
 if (proc.stat().st_uid != os.getuid() or (proc / "exe").resolve().name != "bun"
     or (proc / "cwd").resolve() != Path.cwd() or len(args) < 2
     or Path(os.fsdecode(args[1])).resolve() != Path("apps/server/main.ts").resolve()
-    or b"MODE=combined" not in (proc / "environ").read_bytes().split(b"\0")):
+    or b"MODE=combined" not in env
+    or any(os.fsencode(key + "=" + os.environ[key]) not in env for key in ("PORT", "FACTORY_PATH"))):
     sys.exit("Refusing to stop an unrelated process. Verify web.pid.")
 signal.pidfd_send_signal(fd, signal.SIGTERM)
 if not select.select([fd], [], [], 15)[0]:
