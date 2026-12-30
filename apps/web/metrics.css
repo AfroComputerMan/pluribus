@@ -1,0 +1,165 @@
+article:has(.metrics) {
+  max-width: none;
+  padding: 16px 20px 60px;
+}
+.metricTop,
+.filters,
+.figures,
+.plots,
+.curve,
+.breakdown {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.metricTop {
+  justify-content: space-between;
+}
+.metricTop h1 {
+  font-size: 17px;
+}
+.metrics .tabs {
+  margin: 0;
+  border: 0;
+  gap: 4px;
+}
+.metrics .tabs button {
+  border: 1px solid var(--line);
+  padding: 6px 13px;
+  border-radius: 6px;
+  color: var(--fg);
+}
+.metrics .active {
+  background: var(--fg);
+  color: var(--bg) !important;
+}
+.filters {
+  margin: 14px 0;
+  padding: 12px 0;
+  border-block: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.filters label {
+  max-width: 32%;
+  padding: 5px 8px;
+}
+.filters select {
+  min-width: 0;
+  width: 100%;
+}
+.filters label:last-child {
+  margin-left: auto;
+}
+.figures,
+.plots {
+  display: grid;
+  align-items: stretch;
+  margin-top: 14px;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+}
+.plots {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.metrics section {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  font-size: 13px;
+  min-width: 0;
+}
+.metrics section small {
+  margin: 4px 0;
+  color: var(--sub);
+  font-weight: 400;
+}
+.metrics h2 {
+  font-size: clamp(20px, 2vw, 30px);
+}
+.plot:first-child {
+  grid-column: 1/-1;
+}
+.curve {
+  gap: 8px;
+  margin-top: 18px;
+  color: #9573f9;
+}
+.plot:nth-child(2) .curve {
+  color: #399ed6;
+}
+.plot:nth-child(3) .curve {
+  color: #dd883d;
+}
+.curve svg {
+  width: 100%;
+  height: 164px;
+  background: repeating-linear-gradient(0deg, transparent 0 38px, var(--line) 38px 39px);
+  overflow: visible;
+}
+.curve code {
+  font:
+    11px "IBM Plex Sans",
+    sans-serif;
+}
+.ticks {
+  height: 164px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: right;
+  align-self: flex-start;
+}
+.breakdown {
+  margin-top: 14px;
+  position: relative;
+  padding-bottom: 8px;
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+.breakdown i {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  background: #9573f9;
+}
+@media (max-width: 760px) {
+  .metricTop {
+    display: block;
+  }
+  .metrics .tabs {
+    margin-top: 14px;
+  }
+  .plots {
+    display: block;
+  }
+  .plots section {
+    margin-top: 12px;
+  }
+  .figures {
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .metrics section {
+    padding: 12px;
+  }
+  .filters {
+    gap: 6px;
+  }
+  .filters > svg,
+  .filters label svg {
+    display: none;
+  }
+  .filters label {
+    flex: 1;
+    min-width: 0;
+    max-width: 50%;
+    padding: 6px 2px;
+  }
+  .filters select {
+    font-size: 13px;
+  }
+  article:has(.metrics) {
+    padding: 14px 12px 70px;
+  }
+}

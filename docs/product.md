@@ -1,6 +1,17 @@
 # Pluribus Factory: the product
 
-Feature docs are checked against this page. The factory's terms are defined in [`CONTEXT.md`](../CONTEXT.md). Decision ids such as A2 or W5 are Noah's answers of 12 Nov 2026, listed in [ADR 0006](adr/0006-server-hosted-software-factory.md) and kept in the vault note Reference/Architecture `## Decisions`. PLU numbers are the vault tickets in the Pluribus Factory project.
+Open Home to see the questions that need an answer. A parked issue without a question stays in its own group. Open a run for its request, stages, decisions and links. Draft an answer on the run, post it on GitHub or steer the agent in T3 Code. Create projects on Home and track tasks and progress on the board. GitHub issue creation is opt-in per project.
+
+The existing factory continues to pick up work, run agents and merge changes. Pluribus reads the results. It can also show an invented sample factory. Install the same web app on a phone or desktop from [one private HTTPS address](hosting.md).
+
+[ADR 0008](adr/0008-installable-factory-client.md) governs this release.
+
+## Historical proposal, November 2026
+
+The remainder of this page preserves the earlier engine proposal for reference. Its tickets, planned interfaces and deployment assumptions do not describe this release.
+
+<details>
+<summary>Original proposal</summary>
 
 ## Mission
 
@@ -144,3 +155,5 @@ A handover goes through `pluribus handover` with the question, "My pick" and "If
 ## Keeping this current
 
 A PR that adds an Area, removes one, or changes what passes between Areas updates the Areas table in the same PR. The mission, a goal, the story, a principle or a Not doing line changes only on Noah's decision, recorded in the vault Architecture `## Decisions` and in the same PR as the change it allows. A feature doc that conflicts with one raises it as a question for Noah; it does not bend this page. When Noah answers such a question, the answer goes into the sections it affects, dated.
+
+</details>

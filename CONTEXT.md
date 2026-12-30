@@ -1,8 +1,16 @@
 # Pluribus
 
-Pluribus is a desktop command center for orchestrating AI coding agents across repositories. This glossary fixes the language we use to talk about the system. It is not a spec.
+Pluribus is an installable web client and a Bun server for inspecting a running software factory. [ADR 0008](docs/adr/0008-installable-factory-client.md) records the current scope.
 
-## Language
+## Current factory language
+
+- **Factory** — a project's workers, stages, transitions and automations. Its existing engine executes the work.
+- **Definition** — Open Factory Spec files under a project's `.factory/` or in a separate directory on the server.
+- **Run** — a work item moving through that factory. Its issue, PR and T3 Code thread link back to the systems where people act on it.
+- **Handover** — an explicit question from a worker. A parked issue with no question stays outside the waiting count.
+- **Device** — one paired browser or installed client. The server can revoke its access independently.
+
+## Legacy desktop language
 
 **Pi**:
 The single coding-agent harness Pluribus standardizes on ([pi.dev](https://pi.dev/)) — a minimal, TypeScript/Node.js terminal coding harness.
@@ -50,9 +58,9 @@ _Avoid_: origin, upstream (those name git remotes; the Source repo is a local pa
 A full `git clone --local` of the **Source repo** (own `.git`, own branch; objects hardlinked from the source, *not* `--shared`/alternates, so source `gc` can't corrupt it). Its `origin` is the Source repo's local path. **The isolation unit for code changes**: each agent that mutates code gets its own Clone, so parallel agents never collide — *regardless of whether they share a Sandbox*. Mounted into the agent's sandbox (at a distinct path when shared).
 _Avoid_: worktree (explicitly rejected), checkout, copy.
 
-## Factory language
+## Historical factory proposal (November 2026)
 
-The terms of the server-hosted factory ([ADR 0006](docs/adr/0006-server-hosted-software-factory.md)). The standing docs [`docs/product.md`](docs/product.md) and [`docs/technical.md`](docs/technical.md) use them.
+These terms describe the proposed engine in [ADR 0006](docs/adr/0006-server-hosted-software-factory.md). Its commands and lifecycle rules are historical design notes.
 
 **Factory**:
 One project's agents, policy, skills, automations, runners, webhooks and scorers, declared as files in that project's `.factory/` folder (Warp's layout, extended) and run by the Pluribus server on the host. Pluribus Factory is the server and app that run every enrolled project's factory.
@@ -110,7 +118,7 @@ _Avoid_: cron job, routine, workflow, hook.
 One inbound HTTP request to a webhook path, identified by its delivery id (`X-GitHub-Delivery` for GitHub). It is checked for signature, size and duplicates, answered 202 when accepted, and stored in the delivery log as accepted, duplicate or rejected. A duplicate changes nothing. The GitHub events it carries become work-item events.
 _Avoid_: event (the domain event it maps to), hook call, payload (the body alone).
 
-## Relationships
+## Legacy desktop relationships
 
 - The **Orchestrator** launches **Agents**; each Agent is one **Pi** instance running one agent loop.
 - One repo → one **Repo image** → one or more **Sandboxes**. A Sandbox hosts one or more Agents (orchestrator's choice).
@@ -119,7 +127,7 @@ _Avoid_: event (the domain event it maps to), hook call, payload (the body alone
 - Review & integrate (local-first, no network): Pluribus reads the mounted **Clone** to show its branch diff in the UI; on approval it pushes the agent branch from Clone → **Source repo** (local-path origin), where the user merges, cherry-picks, or discards. Remote/PR push is a deferred, gated escape (see [ADR 0002](docs/adr/0002-sandbox-as-safety-boundary.md)).
 - **Clone retention:** because review/integrate happens *after* a run, a Clone must **survive session end and app restart until the user explicitly disposes of it** (status `active` | `merged` | `discarded`). It is not cleaned up on agent exit. (Resolves the "per a defined policy" placeholder in the POC issues.)
 
-## Implementation notes
+## Legacy desktop implementation notes
 
 - **Pi transport (#18).** Pi runs either on the host (`HostProcess`, tokio child — #17 dev fallback) or inside a per-agent Docker container driven over `docker exec` via bollard (`ContainerExec` — the #18 default and ADR 0002's actual sandbox boundary). The transport seam is `pi::io::PiIo` (`#[async_trait]` → `PiTransport { stdout, stdin, handle: PiHandle::{Host|Container} }`); `service.rs`'s reader/writer/supervisor and the entire frontend are transport-agnostic. The bollard container code lives in `src-tauri/src/pi/container.rs`.
 - **Sandbox selection.** `global_settings.pi_sandbox` selects the transport: default (and any non-`"host"` value) → container; `"host"` → host. The frontend reads the row and passes it to `pi_start_session`. **The Settings UI toggle is deferred** — set the DB row directly to override.

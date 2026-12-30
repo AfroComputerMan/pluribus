@@ -1,0 +1,293 @@
+main:has(.bp) {
+  display: flex;
+  flex-direction: column;
+}
+main:has(.bp) > header {
+  flex: none;
+}
+article:has(.bp) {
+  margin: 0;
+  max-width: none;
+  padding: 0;
+  min-height: 0;
+  flex: 1;
+}
+.bp {
+  height: 100%;
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--on);
+  --panel: clamp(285px, 33%, 400px);
+  --wire: color-mix(in srgb, var(--sub) 65%, transparent);
+}
+.bp-map {
+  position: absolute;
+  inset: 54px 10px 65px;
+  display: grid;
+  place-items: center;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.bp-map:active {
+  cursor: grabbing;
+}
+.bp:has(.bp-panel) .bp-map {
+  right: calc(var(--panel) + 24px);
+}
+.bp-flow {
+  position: relative;
+  font-size: 11px;
+}
+.bp-flow b,
+.bp-container,
+.bp-node,
+.bp-recap,
+.bp-links {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.bp-flow svg:not(.bp-links) {
+  width: 13px;
+  height: 13px;
+}
+.bp-links {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--wire);
+  pointer-events: none;
+}
+.bp-container,
+.bp-node,
+.bp-recap {
+  position: absolute;
+  background: var(--side);
+  border: 1px solid var(--wire);
+  border-radius: 5px;
+}
+.bp-container {
+  left: 132px;
+  width: 330px;
+  flex-direction: column;
+  align-items: start;
+  justify-content: space-between;
+  padding: 7px 10px;
+}
+.bp-container b {
+  width: 100%;
+  padding: 0 28px 0 39px;
+}
+.bp-flow b span,
+.bp-recap span,
+.bp-flow button span,
+.bp-panel button span,
+.bp-panel summary span,
+.bp-top button:last-child,
+.bp-panel a svg:last-child,
+.bp-review button svg,
+.bp-filter button {
+  margin-left: auto;
+  color: var(--sub);
+  font-weight: 400;
+}
+.bp-container > span {
+  font-size: 10px;
+  color: var(--sub);
+}
+.bp-recap,
+.bp-node {
+  width: 240px;
+  font-weight: 550;
+}
+.bp-recap {
+  left: 26px;
+  height: 32px;
+  min-height: 0;
+  padding: 0 9px;
+}
+.bp-node {
+  flex-direction: column;
+  gap: 0;
+  background: var(--bg);
+}
+.bp-node[data-selected="true"],
+.bp-node:hover {
+  border-color: var(--gold);
+}
+.bp-node button {
+  width: 100%;
+  height: 30px;
+  min-height: 0;
+  gap: 5px;
+  padding: 0 9px;
+}
+.bp-dots {
+  display: grid;
+  grid-template-columns: repeat(18, 10px);
+  gap: 3px 2px;
+}
+.bp-dots a {
+  height: 10px;
+  width: 10px;
+  padding: 0;
+  border-radius: 1px;
+  min-height: 0;
+}
+.bp-dots a:hover,
+.bp-dots a:focus-visible {
+  outline: 2px solid var(--fg);
+  transform: scale(1.4);
+}
+.bp-open,
+.bp-map-toggle,
+.bp-mode,
+.bp-controls,
+.bp-panel,
+.bp-review {
+  position: absolute;
+  background: var(--card);
+  border-radius: 8px;
+  box-shadow: 0 1px 3px #0002;
+  display: flex;
+}
+.bp-map-toggle,
+.bp-open,
+.bp-mode,
+.bp-panel {
+  top: 12px;
+}
+.bp-map-toggle,
+.bp-review {
+  left: 12px;
+}
+.bp-open,
+.bp-controls,
+.bp-panel {
+  right: 12px;
+}
+.bp-controls,
+.bp-review {
+  bottom: 12px;
+}
+.bp-mode {
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--side);
+  padding: 3px;
+}
+.bp-mode button,
+.bp-top button[aria-pressed="true"] {
+  background: var(--on);
+}
+.bp-panel,
+.bp-review {
+  display: block;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.bp-panel {
+  bottom: 68px;
+  width: var(--panel);
+  padding: 0 12px 12px;
+  font-size: 14px;
+}
+.bp-top,
+.bp-panel b,
+.bp-panel summary,
+.bp-filter,
+.bp-review > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bp-top {
+  position: sticky;
+  top: 0;
+  background: var(--card);
+  padding: 10px 0;
+  z-index: 1;
+}
+.bp-panel :is(a, button, b, summary),
+.bp-filter {
+  padding: 6px 5px;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.bp-panel details {
+  margin-bottom: 20px;
+}
+.bp-panel summary {
+  list-style: none;
+  cursor: pointer;
+  color: var(--sub);
+}
+.bp-panel summary::-webkit-details-marker {
+  display: none;
+}
+.bp-panel details:not([open]) summary svg {
+  transform: rotate(-90deg);
+}
+.bp-panel details button {
+  width: 100%;
+}
+.bp-panel .bp-inner {
+  padding-left: 21px;
+}
+.bp-review {
+  width: min(42%, 530px);
+  max-height: 60%;
+  padding: 4px 7px;
+}
+.bp-review button:first-child {
+  flex: 1;
+  font-weight: 550;
+}
+.bp-pixel {
+  background: #f4bc15;
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
+}
+.bp-review button i {
+  box-shadow: 0 0 0 4px #f4bc1526;
+}
+@media (max-width: 760px) {
+  .bp:has(.bp-panel) .bp-map {
+    right: 10px;
+  }
+  .bp-panel {
+    width: min(360px, calc(100% - 24px));
+    bottom: 12px;
+    z-index: 1;
+  }
+  .bp-review {
+    width: calc(100% - 24px);
+  }
+  .bp-controls {
+    bottom: 74px;
+  }
+  .bp-map {
+    bottom: 126px;
+    top: 68px;
+  }
+  .bp-mode {
+    display: none;
+  }
+  .bp :is(.bp-panel a, .bp-review a, .bp-panel summary, .bp-open, .bp-map-toggle) {
+    min-height: 44px;
+  }
+}
+.bp-dots[data-dense="true"] {
+  grid-template-columns: repeat(36, 5px);
+  gap: 1px;
+}
+.bp-dots[data-dense="true"] a {
+  height: 5px;
+  width: 5px;
+}

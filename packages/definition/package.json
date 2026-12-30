@@ -1,0 +1,8 @@
+{
+  "name": "@pluribus/definition",
+  "private": true,
+  "dependencies": {
+    "ajv": "^8.17.1",
+    "yaml": "^2.8.2"
+  }
+}

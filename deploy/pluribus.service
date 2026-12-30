@@ -1,0 +1,15 @@
+[Unit]
+Description=Pluribus factory web app
+
+[Service]
+WorkingDirectory=%h/.local/opt/pluribus
+Environment=PATH=%h/.bun/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=%h/.config/pluribus/service.env
+ExecStart=%h/.local/opt/pluribus/bin/pluribus
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

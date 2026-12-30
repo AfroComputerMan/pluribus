@@ -1,0 +1,4 @@
+name: Receipt checks
+description: Verify receipt formatting.
+worker: builder
+tasks: [currency]
