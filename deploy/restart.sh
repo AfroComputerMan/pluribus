@@ -25,7 +25,6 @@ done < "$state/config/service.env"
 target="http://127.0.0.1:$PORT"
 node() { tailscale --socket="$socket" "$@" 2>/dev/null; }
 serving() { curl --noproxy '*' --max-time 2 -fs "$target/manifest.webmanifest" | jq -e '.display=="standalone"' >/dev/null; }
-if [[ ${1:-} == ensure ]] && serving && node status --json | jq -e '.BackendState == "Running"' >/dev/null; then exit 0; fi
 if ! node status --json >/dev/null; then
   if grep -Fq " $socket" /proc/net/unix; then fail "Dedicated daemon is busy or unavailable."; fi
   setsid nohup tailscaled --tun=userspace-networking --statedir="$ts" --socket="$socket" --port=0 \
@@ -41,6 +40,7 @@ for n in {1..60}; do
 done
 node serve status --json | jq -e --arg host "${CLIENT_ORIGIN#https://}:443" --arg url "$target" \
   '.Web[$host].Handlers["/"].Proxy | rtrimstr("/") == $url' >/dev/null || fail "Check dedicated Serve mapping and CLIENT_ORIGIN."
+if [[ ${1:-} == ensure ]] && serving; then exit 0; fi
 
 bun -e 'import { shell } from "./apps/web/shell"; await shell()' >/dev/null
 python3 - "$state/web.pid" <<'PY'
