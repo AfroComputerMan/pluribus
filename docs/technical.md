@@ -16,7 +16,7 @@ The GitHub adapter reads the configured checkout and any repositories added from
 bun packages/definition/bin/validate.ts <repo>
 ```
 
-exits 0 when every file is valid. Otherwise it exits 1 and prints one line per problem: the file, a JSON pointer, a message, and the line when the problem has one. It never prints a file's own text, so it is safe in a public CI log. Even a key can be a misplaced value, as in `env: {TOKEN=abc}`. So the pointer holds only list positions and keys the schemas define, and stops before a key the author chose. The line still leads to the key.
+exits 0 when every file is valid. Otherwise it exits 1 and prints one line per problem: the file, a JSON pointer, a message, and the line when it can be found. It never prints a file's own text, so it is safe in a public CI log. Even a key can be a misplaced value, as in `env: {TOKEN=abc}`. So the pointer holds only list positions and keys the schemas define, and stops before a key the author chose. A key that comes in through a YAML merge, or that is itself a list or a map, has no line.
 
 `loadConfig` returns the typed `FactoryConfig` or the same list of errors. A resource is named by its path. `FactoryConfig` holds prompts, server addresses and secret names, so it stays on the server. The web app gets the `Definition` from `loadDefinition`, which has none of them.
 

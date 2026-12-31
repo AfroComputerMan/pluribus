@@ -13,15 +13,7 @@ const validator = new Ajv({ strict: false, strictNumbers: true, allErrors: true 
 for (const file of readdirSync(schemas))
   if (file.endsWith(".schema.json"))
     validator.addSchema(JSON.parse(readFileSync(join(schemas, file), "utf8")), file);
-const mapsWithAuthorsKeys = new Set([
-  "mcpServers",
-  "params",
-  "bundles",
-  "staffing",
-  "workers",
-  "gateOverrides",
-  "stages",
-]);
+const belowAuthorsKeys = /^(.*?\/(?:mcpServers|params|bundles|blueprint\/\w+))\/.*/s;
 
 const types = {
   "factory.yaml": "factory",
@@ -44,26 +36,23 @@ export const formatError = ({ file, pointer, message }: LoadError) =>
   [file, pointer].filter(Boolean).join(" ") + ": " + message;
 
 type Fail = (message: string, pointer?: string) => void;
-function locate(doc: Document, { instancePath, params }: ErrorObject) {
+function findOffset(doc: Document, { instancePath, params, propertyName }: ErrorObject) {
   const follow = (node: unknown) => (isAlias(node) ? node.resolve(doc) : node);
   const unescaped = (key: string) => key.replaceAll("~1", "/").replaceAll("~0", "~");
   const path = instancePath.split("/").slice(1).map(unescaped);
-  let pointer = "";
-  let isShown = true;
+  const wrongKey = params.additionalProperty ?? params.propertyName ?? propertyName;
   let node: unknown = doc.contents;
   let offset: number | undefined;
-  for (const [depth, key] of [...path, params.additionalProperty].entries()) {
+  for (const key of wrongKey === undefined ? path : [...path, wrongKey]) {
     const parent = follow(node);
-    const isKey = (name: unknown) => isScalar(name) && String(name.value) === key;
-    const pair = isMap(parent) && parent.items.find((item) => isKey(follow(item.key)));
+    const isKey = (name: unknown) => isScalar(name) && String(name.value ?? "") === key;
+    const pair = isMap(parent) && parent.items.findLast((item) => isKey(follow(item.key)));
     const child = isSeq(parent) ? parent.items[Number(key)] : pair && pair.key;
-    if (!isNode(child)) break;
+    if (!isNode(child)) return;
     offset = child.range?.[0];
-    isShown &&= depth < path.length && !(pair && mapsWithAuthorsKeys.has(path[depth - 1]));
-    if (isShown) pointer += "/" + key;
     node = pair ? pair.value : child;
   }
-  return { pointer, offset };
+  return offset;
 }
 
 function parseFile(dir: string, file: string, type: string, fail: Fail) {
@@ -100,7 +89,8 @@ function parseFile(dir: string, file: string, type: string, fail: Fail) {
   if (validate(data)) return body === undefined ? data : { ...data, body };
   for (const error of validate.errors!) {
     if (error.keyword === "if") continue;
-    const { pointer, offset } = locate(doc, error);
+    const offset = findOffset(doc, error);
+    const pointer = error.instancePath.replace(belowAuthorsKeys, "$1");
     fail((offset === undefined ? "" : line(offset)) + error.message, pointer);
   }
 }

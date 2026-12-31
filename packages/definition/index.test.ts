@@ -458,6 +458,8 @@ describe("validate command", () => {
 harness:
   auth: *base
 x-key: &key runner
+x-old: &old description
+*old : 1
 mcpServers:
   team/docs~1:
     command: run
@@ -466,22 +468,37 @@ mcpServers:
 ? {!!merge <<: *base}
 : a
 *key : 1
+description: 1
 cron: daily`),
+        "factory.yaml": factory(
+          "x-base: &base {type: gemini}\nworkerDefaults: {harness: {!!merge <<: *base}}",
+        ),
+        "warp-factory-component-exports.yaml": `schemaVersion: "0.2.0"
+bundles:
+  docs: {}
+  team/docs: {}
+  : {}`,
       }),
     );
     expect(errors?.map(({ pointer, message }) => [pointer, message.split(":")[0]])).toEqual([
+      ["/workerDefaults/harness/type", "must be equal to one of the allowed values"],
       ["", "must NOT have additional properties"],
-      ["", "line 14"],
+      ["", "line 17"],
+      ["/description", "line 16"],
       ["/harness/auth/source", "line 2"],
-      ["/runner", "line 13"],
-      ["/mcpServers", "line 10"],
+      ["/runner", "line 15"],
+      ["/mcpServers", "line 12"],
+      ["/bundles", "line 4"],
+      ["/bundles", "line 4"],
+      ["/bundles", "line 5"],
+      ["/bundles", "line 5"],
     ]);
   });
 
   test("the pointer stops before a name its author chose, a schema's own word too", () => {
     const problems: Record<string, [string, string][]> = {
       "workers/builder/worker.md": [
-        ["mcpServers: {aws: {command: run, env: {auth}}}", "/mcpServers"],
+        ['mcpServers: {aws: {command: run, env: {"auth\\nauth"}}}', "/mcpServers"],
         ["params: {auth}", "/params"],
       ],
       "warp-factory-component-exports.yaml": [["bundles: {auth}", "/bundles"]],
@@ -489,7 +506,7 @@ cron: daily`),
         ["blueprint: {params: {auth: 1}}", "/blueprint/params"],
         ["blueprint: {staffing: {auth: 1}}", "/blueprint/staffing"],
         ["blueprint: {workers: {auth: 1}}", "/blueprint/workers"],
-        ["blueprint: {gateOverrides: {auth: 1}}", "/blueprint/gateOverrides"],
+        ["blueprint: {gateOverrides: {auth: {params: {when: 1}}}}", "/blueprint/gateOverrides"],
         ["blueprint: {stages: {auth: 1}}", "/blueprint/stages"],
       ],
     };
