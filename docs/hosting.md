@@ -198,7 +198,9 @@ be valid. Pluribus does not renew that login.
 The server does not start agents yet. When it does, it runs them as T3 Code
 threads. `T3_PROVIDERS` in the same file names the T3 provider instance for each
 `harness.type`, as in `T3_PROVIDERS=claude=<instance>,omp=<instance>`. Without it
-`claude` uses `claudeAgent`, `codex` uses `codex`, and `omp` is refused.
+`claude` uses `claudeAgent`, `codex` uses `codex`, and `omp` is refused. Each
+entry is `omp`, `claude` or `codex`, then `=`, then a name without spaces. Any
+other entry stops a new run.
 Repositories are cloned over HTTPS into `repos` in the server's data folder, with
 the Git login of the user who runs the server. That folder and T3's worktree
 folder, `$T3CODE_HOME/worktrees` or `~/.t3/worktrees`, must be on a local disk.

@@ -5,7 +5,15 @@ import { setTimeout } from "node:timers/promises";
 import type { Agent, Driver, RunEvent, RunRef, RunRequest, RunStatus } from "./driver";
 import { log } from "./log";
 import { workItemRuns, type Row } from "./run-store";
-import { branchName, clone, execute, readType, refuseFuse, removeWorktree } from "./worktrees";
+import {
+  branchName,
+  clone,
+  clonePath,
+  execute,
+  readType,
+  refuseFuse,
+  removeWorktree,
+} from "./worktrees";
 
 const live = ["preparing", "queued", "starting", "running", "waiting"];
 const ended = ["idle", "failed", "completed", "cancelled", "interrupted", "rolled_back"];
@@ -18,11 +26,24 @@ type Thread = {
   branch: string | null;
   worktreePath: string | null;
 };
-type Message = { role: string; text: string };
-type Listed = { threadId: string; title: string; createdAt: string };
+type Message = { role: string; text: string; runId: string | null };
+type Listed = { threadId: string; title: string };
+type Call = { input?: string; signal?: AbortSignal };
 
-const sleep = (ms: number, signal?: AbortSignal) =>
-  setTimeout(ms, undefined, { signal }).catch(() => {});
+const sleep = (time: number, signal: AbortSignal) =>
+  setTimeout(time, undefined, { signal }).catch(() => {});
+
+function providerNames(setting: string) {
+  const entries = setting.trim() ? setting.split(",") : [];
+  return Object.fromEntries(
+    entries.map((entry) => {
+      const [, type, name] = /^\s*(omp|claude|codex)\s*=\s*([^\s=]+)\s*$/.exec(entry) ?? [];
+      if (!type)
+        throw Error(`T3_PROVIDERS entry "${entry}" is not omp, claude or codex=<instance>`);
+      return [type, name];
+    }),
+  );
+}
 
 function modelFlags({ type, model, reasoningLevel, auth }: Agent["harness"], providers: string) {
   if (auth?.source !== "subscription")
@@ -30,7 +51,7 @@ function modelFlags({ type, model, reasoningLevel, auth }: Agent["harness"], pro
   const instances: Record<string, string | undefined> = {
     claude: "claudeAgent",
     codex: "codex",
-    ...Object.fromEntries(providers.split(",").map((pair) => pair.trim().split("="))),
+    ...providerNames(providers),
   };
   const instance = type && instances[type];
   if (!instance) throw Error(`No T3 provider for harness.type ${type}. Name one in T3_PROVIDERS`);
@@ -46,7 +67,7 @@ export function t3Driver(
     providers = process.env.T3_PROVIDERS ?? "",
     worktrees = join(process.env.T3CODE_HOME || join(homedir(), ".t3"), "worktrees"),
     run = execute,
-    pause = sleep,
+    ms = { call: 60000, retry: 2000, poll: 4000, worktree: 30000 },
     fsType = readType,
     remote = "https://github.com/",
   } = {},
@@ -54,26 +75,27 @@ export function t3Driver(
   const runs = workItemRuns(db);
   const repos = join(data, "repos");
 
-  async function t3(args: string[], input?: string) {
-    const signal = AbortSignal.timeout(60000);
+  async function t3(args: string[], { input, signal }: Call = {}) {
+    const limit = AbortSignal.timeout(ms.call);
+    const stop = signal ? AbortSignal.any([limit, signal]) : limit;
     for (let attempt = 1; ; attempt++) {
-      const { code, out, err } = await run(["t3", ...args], signal, input);
+      const { code, out, err } = await run(["t3", ...args], stop, input);
       if (!code) return out;
       if (attempt === 5 || !err.includes("database is locked"))
         throw Error(err || `t3 ${args[0]} ${args[1]} failed`);
-      await pause(2000, signal);
+      await sleep(ms.retry, stop);
     }
   }
 
-  async function show(thread: string, count = 0) {
-    const answer = await t3(["thread", "show", "--messages", String(count), "--json", thread]);
-    return JSON.parse(answer) as { thread: Thread; messages: Message[] };
+  async function show(thread: string, count = 0, signal?: AbortSignal) {
+    const args = ["thread", "show", "--messages", String(count), "--json", thread];
+    return JSON.parse(await t3(args, { signal })) as { thread: Thread; messages: Message[] };
   }
 
-  async function look(ref: RunRef, count?: number) {
+  async function look(ref: RunRef, count?: number, signal?: AbortSignal) {
     let answer;
     try {
-      answer = await show(ref.thread, count);
+      answer = await show(ref.thread, count, signal);
     } catch (error) {
       if (!String(error).includes(`Thread ${ref.thread} is no longer available`)) throw error;
       if (runs.end(ref.id)) log("driver.dead", { run: ref.id, cause: "thread gone" });
@@ -91,10 +113,10 @@ export function t3Driver(
     };
   }
 
-  async function find({ item, branch, started }: Row, project: string) {
+  async function find({ item, branch }: Row, project: string) {
     const list = await t3(["thread", "list", "--project", project, "--json"]);
-    for (const { threadId, title, createdAt } of JSON.parse(list) as Listed[]) {
-      if (!title.startsWith(`plu/${item} `) || createdAt < started) continue;
+    for (const { threadId, title } of JSON.parse(list) as Listed[]) {
+      if (!title.startsWith(`plu/${item} `) || runs.known(threadId)) continue;
       const { thread } = await show(threadId);
       if (!thread.branch) throw Error("T3 is still preparing this run. Ask again");
       if (thread.branch === branch) return threadId;
@@ -106,48 +128,66 @@ export function t3Driver(
     let row = runs.open(item);
     if (!row?.thread) {
       const flags = modelFlags(agent.harness, providers);
-      await refuseFuse(repos, fsType);
+      await refuseFuse(clonePath(repos, repo), fsType);
       await refuseFuse(worktrees, fsType);
+      const held = runs.reserve({
+        item,
+        driver: "t3",
+        agent: agent.name,
+        branch: branchName(workItem),
+      });
       const project = await clone(repos, repo, remote);
       await t3(["project", "add", "--title", repo, project]).catch((error) => {
         if (!String(error).includes("project already exists")) throw error;
       });
-      let thread = row && (await find(row, project));
-      if (!row || !thread) {
-        if (row) runs.end(row.id);
-        row = runs.add({ item, driver: "t3", agent: agent.name, branch: branchName(workItem) });
-        const name = ["--title", `plu/${item} ${title}`, "--branch", row.branch];
+      let thread = runs.get(held.id).started ? await find(held, project) : undefined;
+      if (!thread) {
+        if (!runs.launching(held.id, agent.name))
+          throw Error("T3 may still be starting this run. Ask again in a minute");
+        const name = ["--title", `plu/${item} ${title}`, "--branch", held.branch];
         const args = [...name, "--worktree", "origin/" + base, ...flags, "--json", project, "-"];
-        thread = JSON.parse(await t3(["thread", "start", ...args], prompt)).threadId;
+        const started = await t3(["thread", "start", ...args], { input: prompt });
+        thread = JSON.parse(started).threadId;
         if (typeof thread !== "string") throw Error("T3 did not name the thread it started");
       }
-      runs.launched(row.id, thread);
-      log("driver.start", { run: row.id, item, driver: "t3", harness: agent.harness.type, thread });
-      await waitForWorktree({ ...row, thread }).catch(() => {});
-      row = runs.get(row.id);
+      runs.launched(held.id, thread);
+      log("driver.start", {
+        run: held.id,
+        item,
+        driver: "t3",
+        harness: agent.harness.type,
+        thread,
+      });
+      await waitForWorktree(runs.get(held.id) as RunRef).catch(() => {});
+      row = runs.get(held.id);
     }
     if (row.agent !== agent.name) throw Error(`Item ${item} already has a run by ${row.agent}`);
     return row as RunRef;
   }
 
   async function waitForWorktree(ref: RunRef) {
-    for (let tries = 0; tries < 15 && !runs.get(ref.id).worktree; tries++) {
-      if (tries) await pause(1000);
-      await look(ref);
-    }
+    const signal = AbortSignal.timeout(ms.worktree);
+    while ((await look(ref, 0, signal)).status === "running" && !runs.get(ref.id).worktree)
+      await sleep(ms.poll / 4, signal);
   }
 
   async function* follow(ref: RunRef, left: AbortSignal): AsyncGenerator<RunEvent, undefined> {
-    let seen = 0;
+    let delivered: Message["runId"][] = [];
     let before: RunStatus | undefined;
     while (!left.aborted) {
-      const { status, messages } = await look(ref, 100000);
-      for (const { role, text } of messages.slice(seen)) yield { type: "message", role, text };
-      seen = Math.max(seen, messages.length);
+      const read = await look(ref, 100000, left).catch((error) => {
+        if (!left.aborted) throw error;
+      });
+      if (!read) return;
+      const { status, messages } = read;
+      let from = 0;
+      while (from < delivered.length && messages[from]?.runId === delivered[from]) from++;
+      for (const { role, text } of messages.slice(from)) yield { type: "message", role, text };
+      if (from < messages.length) delivered = messages.map(({ runId }) => runId);
       if (status !== before) yield { type: "status", status };
       if (status !== "running") return;
       before = status;
-      await pause(4000, left);
+      await sleep(ms.poll, left);
     }
   }
 
@@ -161,7 +201,7 @@ export function t3Driver(
       return next;
     },
     async send(ref, text) {
-      await t3(["thread", "send", ref.thread, "-"], text);
+      await t3(["thread", "send", ref.thread, "-"], { input: text });
     },
     async stop() {
       throw Error("T3's command line can't interrupt a turn. Stop the thread in T3 Code");

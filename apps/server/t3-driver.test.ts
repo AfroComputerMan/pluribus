@@ -1,6 +1,6 @@
-import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunEvent, RunRequest } from "./driver";
@@ -25,6 +25,13 @@ git(join(root, "seed"), "push", "-q", "origin", "HEAD:dev");
 const logged = spyOn(console, "log").mockImplementation(() => {});
 afterAll(() => logged.mockRestore());
 beforeEach(() => void logged.mockClear());
+afterEach(() => void setSystemTime());
+const pastTheLease = () => setSystemTime(new Date(Date.now() + 91000));
+const quick = { call: 10000, retry: 10, poll: 20, worktree: 10000 };
+const hang = (signal: AbortSignal) =>
+  new Promise<never>((_, reject) =>
+    signal.addEventListener("abort", () => reject(Error("t3 was stopped before it answered"))),
+  );
 const logs = () => logged.mock.calls.map(([line]) => JSON.parse(line));
 
 type Thread = {
@@ -36,7 +43,7 @@ type Thread = {
   pendingBackgroundTasks?: unknown[];
   branch: string | null;
   worktreePath: string | null;
-  messages: { role: string; text: string }[];
+  messages: { role: string; text: string; runId: string | null }[];
 };
 type Answer = { code: number; out: string; err: string };
 const says = (value: unknown): Answer => ({ code: 0, out: JSON.stringify(value), err: "" });
@@ -48,7 +55,6 @@ function setup() {
   const threads: Thread[] = [];
   const projects = new Set<string>();
   const calls: { args: string[]; input?: string }[] = [];
-  const pauses: number[] = [];
 
   function answer(args: string[], input = ""): Answer {
     const verb = args.slice(0, 2).join(" ");
@@ -74,7 +80,7 @@ function setup() {
         activeRunId: "run:1",
         branch,
         worktreePath,
-        messages: [{ role: "user", text: input }],
+        messages: [{ role: "user", text: input, runId: "run:1" }],
       });
       return says({ threadId });
     }
@@ -82,7 +88,8 @@ function setup() {
     const id = args.find((arg) => arg.startsWith("mcp:"));
     const thread = threads.find(({ threadId }) => threadId === id);
     if (!thread) return fails(`Thread ${id} is no longer available. Thread ids belong to one env`);
-    if (verb === "thread send") thread.messages.push({ role: "user", text: input });
+    if (verb === "thread send")
+      thread.messages.push({ role: "user", text: input, runId: thread.activeRunId ?? null });
     const { messages, ...state } = thread;
     if (t3.hideWorktrees) state.worktreePath = null;
     return says({ thread: state, messages: flag("--messages") === "0" ? [] : messages });
@@ -93,9 +100,7 @@ function setup() {
     worktrees,
     threads,
     calls,
-    pauses,
-    onCall: (_args: string[]): Answer | void => {},
-    onPause: () => {},
+    onCall: (_args: string[], _signal: AbortSignal): Answer | void | Promise<Answer> => {},
     hideWorktrees: false,
     launches: () => calls.filter(({ args }) => args.join(" ").startsWith("thread start")).length,
     open(options: Parameters<typeof t3Driver>[2] = {}) {
@@ -106,13 +111,11 @@ function setup() {
         worktrees,
         remote,
         fsType: async () => 0,
-        run: async ([, ...args], _signal, input) => {
+        ms: quick,
+        run: async ([, ...args], signal, input) => {
+          signal.throwIfAborted();
           calls.push({ args, input });
-          return t3.onCall(args) ?? answer(args, input);
-        },
-        pause: async (ms) => {
-          pauses.push(ms);
-          t3.onPause();
+          return (await t3.onCall(args, signal)) ?? answer(args, input);
         },
         ...options,
       });
@@ -174,12 +177,14 @@ test("a crash at any step leaves one thread once the item is asked for again", a
       const done = t3.calls.length < step;
       first.db.close();
       t3.onCall = () => {};
+      pastTheLease();
       const second = t3.open();
       const run = await second.start(request);
       expect(t3.threads.map(({ threadId }) => threadId)).toEqual([run.thread]);
       expect(t3.threads[0]!.messages[0]!.text).toBe(request.prompt);
       expect(await second.status(run)).toBe("running");
       expect((await second.start(request)).worktree).toBe(t3.threads[0]!.worktreePath);
+      setSystemTime();
       if (done) {
         expect(crashed).toBe(false);
         expect(step).toBeGreaterThan(3);
@@ -214,7 +219,7 @@ test("a run without a thread takes over only its own thread, and waits when T3 i
   const driver = t3.open();
   t3.onCall = (args) => (args[1] === "start" ? fails("The server is restarting") : undefined);
   await expect(driver.start(request)).rejects.toThrow("restarting");
-  await driver.start(request).catch(() => {});
+  await expect(driver.start(request)).rejects.toThrow("may still be starting");
   const launches = t3.launches();
 
   t3.onCall = (args) => (args[1] === "list" ? fails("Could not reach the server") : undefined);
@@ -222,9 +227,10 @@ test("a run without a thread takes over only its own thread, and waits when T3 i
   expect(t3.launches()).toBe(launches);
 
   const thread = { activeRunId: "run:1", worktreePath: null, messages: [], status: "preparing" };
-  const mine = { ...thread, title: "plu/7 Fix totals", createdAt: "9999" };
+  const mine = { ...thread, title: "plu/7 Fix totals", createdAt: "2026-01-01" };
+  driver.db.run("INSERT INTO work_item_runs(item,thread,ended) VALUES(99,'mcp:old','over')");
   t3.threads.push(
-    { ...mine, threadId: "mcp:old", branch: "plu/7-fix-totals", createdAt: "2026-01-01" },
+    { ...mine, threadId: "mcp:old", branch: "plu/7-fix-totals" },
     { ...mine, threadId: "mcp:item-70", branch: "plu/7-fix-totals", title: "plu/70 Fix totals" },
     { ...mine, threadId: "mcp:other", branch: "main" },
     { ...mine, threadId: "mcp:unsure", branch: null },
@@ -234,7 +240,50 @@ test("a run without a thread takes over only its own thread, and waits when T3 i
   expect(t3.launches()).toBe(launches);
 
   t3.threads.pop();
+  pastTheLease();
   expect((await driver.start(request)).thread).toBe("mcp:4");
+});
+
+test("a start that T3 answers without a thread is an error", async () => {
+  const t3 = setup();
+  t3.onCall = (args) => (args[1] === "start" ? says({}) : undefined);
+  await expect(t3.open().start(request)).rejects.toThrow("did not name the thread");
+});
+
+test("a second server on the same database waits for the launch of the first", async () => {
+  const t3 = setup();
+  const [first, second] = [t3.open(), t3.open()];
+  const held = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  let rows: unknown[] = [];
+  t3.onCall = (args) => {
+    if (t3.calls.length === 1) rows = first.db.query("SELECT item FROM work_item_runs").all();
+    if (args[1] !== "start") return;
+    reached.resolve();
+    return held.promise.then(() => t3.answer(args, request.prompt));
+  };
+  const starting = first.start(request);
+  await reached.promise;
+  expect(rows).toEqual([{ item: 7 }]);
+  await expect(second.start(request)).rejects.toThrow("may still be starting");
+  held.resolve();
+  const run = await starting;
+  expect(run).toMatchObject({ thread: "mcp:1", ended: null });
+  expect(await second.start(request)).toEqual(run);
+  expect(t3.launches()).toBe(1);
+});
+
+test("a launch that never reached T3 is made again after 90 seconds, on the same row", async () => {
+  const t3 = setup();
+  const driver = t3.open();
+  const reviewer = { ...request, agent: { ...request.agent, name: "reviewer" } };
+  t3.onCall = (args) => (args[1] === "start" ? fails("The server is restarting") : undefined);
+  await expect(driver.start(request)).rejects.toThrow("restarting");
+  t3.onCall = () => {};
+  setSystemTime(new Date(Date.now() + 80000));
+  await expect(driver.start(reviewer)).rejects.toThrow("may still be starting");
+  pastTheLease();
+  expect(await driver.start(reviewer)).toMatchObject({ id: 1, agent: "reviewer", thread: "mcp:1" });
 });
 
 test("T3's thread states read as running or settled, and anything unclear is an error", async () => {
@@ -314,7 +363,7 @@ test("each harness starts on its own T3 provider, with the prompt on stdin only"
     ...common,
     ...["--provider", "codex", "--model", "mini", "--option", "reasoningEffort=low"],
   ]);
-  const named = "claude=work, omp=local";
+  const named = " claude =work , omp= local ";
   expect(await start({ type: "claude", model: "small", auth }, named)).toEqual([
     ...common,
     ...["--provider", "work", "--model", "small"],
@@ -341,11 +390,34 @@ test("a start that cannot run as defined is refused before T3 is asked anything"
   for (const shared of ["repos", "worktrees"]) {
     const fsType = async (path: string) => (path.endsWith(shared) ? 0x65735546 : 0);
     mkdirSync(join(t3.dir, shared), { recursive: true });
-    await expect(refused({}, { fsType })).rejects.toThrow(join(t3.dir, shared) + " is on a FUSE");
+    const checked = join(t3.dir, shared === "repos" ? "repos/orchard/shop" : shared);
+    await expect(refused({}, { fsType })).rejects.toThrow(checked + " is on a FUSE");
   }
   await expect(t3.open().start({ ...request, repo: "orchard/../shop" })).rejects.toThrow("Invalid");
   expect(t3.calls).toEqual([]);
   expect(readdirSync(join(t3.dir, "repos"))).toEqual([]);
+});
+
+test("a T3_PROVIDERS entry that cannot be read is refused by name before T3 is asked", async () => {
+  const t3 = setup();
+  for (const entry of ["claude", "claude=", "claud=work", "claude=my work", "claude=a=b"])
+    await expect(t3.open({ providers: "codex=ok," + entry }).start(request)).rejects.toThrow(
+      `T3_PROVIDERS entry "${entry}" is not omp, claude or codex=<instance>`,
+    );
+  expect(t3.calls).toEqual([]);
+  expect((await t3.open({ providers: " " }).start(request)).thread).toBe("mcp:1");
+});
+
+test("a clone that would land on a FUSE share through a link is refused", async () => {
+  const t3 = setup();
+  const share = join(t3.dir, "share");
+  mkdirSync(share);
+  mkdirSync(join(t3.dir, "repos"));
+  symlinkSync(share, join(t3.dir, "repos/orchard"));
+  const fsType = async (path: string) => (path.endsWith("share") ? 0x65735546 : 0);
+  await expect(t3.open({ fsType }).start(request)).rejects.toThrow("is on a FUSE share");
+  expect(t3.calls).toEqual([]);
+  expect(readdirSync(share)).toEqual([]);
 });
 
 test("nothing starts when T3 does not take the clone as a project", async () => {
@@ -377,16 +449,18 @@ test("a worktree T3 names late is waited for, and picked up later when it takes 
   const t3 = setup();
   const driver = t3.open();
   t3.hideWorktrees = true;
-  t3.onPause = () => void (t3.hideWorktrees = t3.pauses.length < 3);
+  let reads = 0;
+  t3.onCall = (args) => {
+    if (args[1] === "show") t3.hideWorktrees = ++reads < 4;
+  };
   expect((await driver.start(request)).worktree).toBe(join(t3.worktrees, "mcp-1"));
 
-  t3.pauses.length = 0;
   t3.hideWorktrees = true;
-  t3.onPause = () => {};
+  t3.onCall = () => {};
   const next = { ...request, workItem: { id: 8, title: "Next" } };
-  const run = await driver.start(next);
+  const impatient = t3.open({ ms: { ...quick, worktree: 200 } });
+  const run = await impatient.start(next);
   expect(run.worktree).toBeNull();
-  expect(t3.pauses.reduce((total, ms) => total + ms)).toBeLessThanOrEqual(30000);
   t3.hideWorktrees = false;
   await driver.status(run);
   expect((await driver.start(next)).worktree).toBe(join(t3.worktrees, "mcp-2"));
@@ -394,6 +468,26 @@ test("a worktree T3 names late is waited for, and picked up later when it takes 
   t3.onCall = (args) => (args[1] === "show" ? fails("Could not reach the server") : undefined);
   const last = await driver.start({ ...request, workItem: { id: 9, title: "Last" } });
   expect(last).toMatchObject({ thread: "mcp:3", worktree: null });
+
+  t3.hideWorktrees = true;
+  t3.onCall = (args) => {
+    if (args[1] !== "show") return;
+    Object.assign(t3.threads.at(-1)!, { status: "failed", activeRunId: null });
+  };
+  const broken = await driver.start({ ...request, workItem: { id: 10, title: "Broken" } });
+  expect(broken).toMatchObject({ thread: "mcp:4", worktree: null });
+});
+
+test("a read that never answers is cut off, by start and by status", async () => {
+  const t3 = setup();
+  t3.onCall = (args, signal) => (args[1] === "show" ? hang(signal) : undefined);
+  const from = performance.now();
+  const run = await t3.open({ ms: { ...quick, worktree: 200 } }).start(request);
+  expect(run).toMatchObject({ thread: "mcp:1", worktree: null });
+  const brief = t3.open({ ms: { ...quick, call: 100 } });
+  await expect(brief.status(run)).rejects.toThrow("stopped");
+  await expect(brief.events(run).next()).rejects.toThrow("stopped");
+  expect(performance.now() - from).toBeLessThan(8000);
 });
 
 test("a message goes over stdin, and only a locked database is tried again", async () => {
@@ -403,11 +497,12 @@ test("a message goes over stdin, and only a locked database is tried again", asy
   t3.calls.length = 0;
   const locked = fails("SQLiteError: database is locked");
   t3.onCall = () => (t3.calls.length < 3 ? locked : undefined);
-  await driver.send(run, "Also fix the tax");
+  const from = performance.now();
+  await t3.open({ ms: { ...quick, retry: 50 } }).send(run, "Also fix the tax");
+  expect(performance.now() - from).toBeGreaterThanOrEqual(90);
   expect(t3.threads[0]!.messages.at(-1)).toMatchObject({ role: "user", text: "Also fix the tax" });
   const call = { args: ["thread", "send", "mcp:1", "-"], input: "Also fix the tax" };
   expect(t3.calls).toEqual([call, call, call]);
-  expect(t3.pauses).toEqual([2000, 2000]);
 
   t3.calls.length = 0;
   t3.onCall = () => locked;
@@ -431,19 +526,29 @@ test("events bring each finished message once, in order, until the run settles",
   const driver = t3.open();
   const run = await driver.start(request);
   const thread = t3.threads[0]!;
-  const say = (text: string, role = "assistant") => thread.messages.push({ role, text });
+  const say = (text: string, role = "assistant") =>
+    thread.messages.push({ role, text, runId: thread.activeRunId! });
   const steps = [
     () => say("Look"),
     () => void (thread.messages.at(-1)!.text = "Looking at the totals"),
     () => (say("Found it"), say("Fixing")),
     () => {},
-    () => (say("Go on", "user"), (thread.activeRunId = "run:2"), say("Going")),
+    () => ((thread.activeRunId = "run:2"), say("Go on", "user"), say("Going")),
     () => Object.assign(thread, { status: "waiting", activeRunId: null }),
     () => Object.assign(thread, { status: "running", activeRunId: "run:3" }),
+    () => say("More", "user"),
+    () => {
+      thread.messages.splice(-3);
+      thread.activeRunId = "run:4";
+      say("Go on again", "user");
+      say("Going again");
+    },
     () => Object.assign(thread, { status: "completed", activeRunId: null }),
   ];
-  t3.pauses.length = 0;
-  t3.onPause = () => void steps.shift()!();
+  const reads: number[] = [];
+  t3.onCall = (args) => {
+    if (args[1] === "show" && reads.push(performance.now()) > 1) steps.shift()!();
+  };
   const seen: RunEvent[] = [];
   for await (const event of driver.events(run)) seen.push(event);
   const assistant = (text: string) => ({ type: "message", role: "assistant", text });
@@ -455,9 +560,14 @@ test("events bring each finished message once, in order, until the run settles",
     assistant("Fixing"),
     { type: "message", role: "user", text: "Go on" },
     assistant("Going"),
+    { type: "message", role: "user", text: "More" },
+    { type: "message", role: "user", text: "Go on again" },
+    assistant("Going again"),
     { type: "status", status: "settled" },
   ]);
-  expect(Math.min(...t3.pauses)).toBeGreaterThanOrEqual(3000);
+  const gaps = reads.slice(1).map((at, i) => at - reads[i]!);
+  expect(Math.min(...gaps)).toBeGreaterThanOrEqual(15);
+  t3.onCall = () => {};
 
   t3.threads.length = 0;
   const rest = [];
@@ -467,7 +577,7 @@ test("events bring each finished message once, in order, until the run settles",
 
 test("a reader that leaves while T3 is quiet stops the reads at once", async () => {
   const t3 = setup();
-  const driver = t3.open({ pause: undefined });
+  const driver = t3.open({ ms: { ...quick, poll: 60000 } });
   const events = driver.events(await driver.start(request));
   await events.next();
   await events.next();
@@ -479,6 +589,24 @@ test("a reader that leaves while T3 is quiet stops the reads at once", async () 
   expect(await waiting).toEqual({ done: true, value: undefined });
   expect(performance.now() - from).toBeLessThan(1000);
   expect(t3.calls).toHaveLength(reads);
+});
+
+test("a reader that leaves cuts off the read or the retry it is waiting on", async () => {
+  const t3 = setup();
+  const driver = t3.open({ ms: { ...quick, call: 30000, retry: 30000 } });
+  const run = await driver.start(request);
+  for (const stuck of [hang, async () => fails("database is locked")]) {
+    let signal: AbortSignal | undefined;
+    t3.onCall = (_args, given) => stuck((signal = given));
+    const events = driver.events(run);
+    const waiting = events.next();
+    await Bun.sleep(20);
+    const from = performance.now();
+    await events.return!();
+    expect(await waiting).toEqual({ done: true, value: undefined });
+    expect(performance.now() - from).toBeLessThan(5000);
+    expect(signal!.aborted).toBe(true);
+  }
 });
 
 test("a worktree goes only when its run is over and nothing in it would be lost", async () => {

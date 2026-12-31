@@ -4,20 +4,29 @@ import { dirname, join, resolve } from "node:path";
 import { repoName, type WorkItem } from "../../packages/protocol";
 
 export async function execute(cmd: string[], signal: AbortSignal, input = "") {
+  const stopped = () => Error(`${cmd[0]} was stopped before it answered`);
+  if (signal.aborted) throw stopped();
   const proc = Bun.spawn(cmd, {
     env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     stdin: Buffer.from(input),
     stdout: "pipe",
     stderr: "pipe",
-    signal,
-    killSignal: "SIGKILL",
+    detached: true,
   });
+  let killed = false;
+  const kill = () => {
+    try {
+      process.kill(-proc.pid, "SIGKILL");
+      killed = true;
+    } catch {}
+  };
+  signal.addEventListener("abort", kill, { once: true });
   const [out, err, code] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
     proc.exited,
-  ]);
-  if (proc.signalCode) throw Error(`${cmd[0]} was stopped before it answered`);
+  ]).finally(() => signal.removeEventListener("abort", kill));
+  if (killed || proc.signalCode) throw stopped();
   return { code, out: out.trim(), err: err.trim() };
 }
 
@@ -54,12 +63,16 @@ export async function refuseFuse(path: string, type = readType) {
     throw Error(`${path} is on a FUSE share, where git fails. Move it to a local disk`);
 }
 
-export async function clone(repos: string, repo: string, remote: string) {
+export function clonePath(repos: string, repo: string) {
   if (!repoName.test(repo)) throw Error("Invalid GitHub repository");
-  const path = join(repos, repo.toLowerCase());
+  return join(repos, repo.toLowerCase());
+}
+
+export async function clone(repos: string, repo: string, remote: string) {
+  const path = clonePath(repos, repo);
   if (!existsSync(path)) {
     mkdirSync(dirname(path), { recursive: true });
-    const partial = mkdtempSync(join(repos, ".clone-"));
+    const partial = mkdtempSync(join(dirname(path), ".clone-"));
     try {
       await git(partial, "clone", remote + repo + ".git", ".");
       renameSync(partial, path);
@@ -73,8 +86,12 @@ export async function clone(repos: string, repo: string, remote: string) {
 
 export async function removeWorktree(path: string) {
   if (!existsSync(path)) return;
-  if (await git(path, "status", "--porcelain", "--untracked-files=normal"))
+  const flags = ["--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=normal"];
+  const entries = (await git(path, "status", ...flags)).split("\0").filter(Boolean);
+  if (entries.some((entry) => !entry.startsWith("!! ")))
     return "Its worktree has files that are not committed";
+  const ignored = entries.find((entry) => !entry.endsWith("/"));
+  if (ignored) return "Its worktree has the ignored file " + ignored.slice(3);
   if (!(await git(path, "for-each-ref", "--count=1", "--contains=HEAD", "refs/remotes")))
     return "Its worktree has a commit that was never pushed";
   await git(path, "worktree", "remove", path);

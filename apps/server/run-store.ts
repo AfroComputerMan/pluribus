@@ -1,7 +1,12 @@
 import type { Database } from "bun:sqlite";
 import type { RunRef } from "./driver";
 
-export type Row = Omit<RunRef, "thread"> & { thread: string | null };
+export type Row = Omit<RunRef, "thread" | "started"> & {
+  thread: string | null;
+  started: string | null;
+};
+
+const lease = 90000;
 
 export function workItemRuns(db: Database) {
   db.run(
@@ -12,22 +17,34 @@ export function workItemRuns(db: Database) {
   );
   const get = (id: number) =>
     db.query<Row, [number]>("SELECT * FROM work_item_runs WHERE id=?").get(id)!;
+  const open = (item: number) =>
+    db
+      .query<Row, [number]>("SELECT * FROM work_item_runs WHERE item=? AND ended IS NULL")
+      .get(item);
   return {
     get,
-    open: (item: number) =>
-      db
-        .query<Row, [number]>("SELECT * FROM work_item_runs WHERE item=? AND ended IS NULL")
-        .get(item),
-    add({ item, driver, agent, branch }: Pick<Row, "item" | "driver" | "agent" | "branch">) {
-      const { lastInsertRowid } = db.run(
-        "INSERT INTO work_item_runs(item,driver,agent,branch,started) VALUES(?,?,?,?,?)",
-        [item, driver, agent, branch, new Date().toISOString()],
+    open,
+    reserve({ item, driver, agent, branch }: Pick<Row, "item" | "driver" | "agent" | "branch">) {
+      db.run(
+        "INSERT INTO work_item_runs(item,driver,agent,branch) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+        [item, driver, agent, branch],
       );
-      return get(Number(lastInsertRowid));
+      return open(item)!;
+    },
+    launching(id: number, agent: string) {
+      const now = Date.now();
+      return (
+        db.run(
+          "UPDATE work_item_runs SET agent=?, started=? WHERE id=? AND thread IS NULL AND ended IS NULL AND (started IS NULL OR started<?)",
+          [agent, new Date(now).toISOString(), id, new Date(now - lease).toISOString()],
+        ).changes > 0
+      );
     },
     launched(id: number, thread: string) {
       db.run("UPDATE work_item_runs SET thread=? WHERE id=?", [thread, id]);
     },
+    known: (thread: string) =>
+      db.query("SELECT 1 FROM work_item_runs WHERE thread=?").get(thread) !== null,
     placed(id: number, worktree: string) {
       db.run("UPDATE work_item_runs SET worktree=? WHERE id=? AND worktree IS NULL", [
         worktree,

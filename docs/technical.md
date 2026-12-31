@@ -47,12 +47,12 @@ A run is one agent at work on one work item. Nothing starts one yet: [ADR 0008](
 | `settled` | The thread is idle, or its last run completed, failed or was cancelled, interrupted or rolled back |
 | `dead` | T3 says the thread is no longer available. This ends the run |
 
-When T3 does not answer within 60 seconds, or answers something else, `status` throws. It never says `dead` then, because the caller would start a second agent beside a live one.
+When T3 does not answer a call within 60 seconds, or answers something else, `status` throws. It never says `dead` then, because the caller would start a second agent beside a live one.
 
-- **Kept runs.** [`work_item_runs`](../apps/server/run-store.ts) holds one row per run, and the database allows one run per item that has not ended. The row is written before T3 is called. After a restart, `start` returns the run it finds. If the row has no thread, the driver looks for it in T3 by title, start time and branch, and starts a new one only when T3 answered and it is not there.
-- **Events.** `events` reads the thread every four seconds and brings each message once. T3 shows a reply while it is being written, so the last reply of an active run comes when the next message arrives or the run stops.
+- **Kept runs.** [`work_item_runs`](../apps/server/run-store.ts) holds one row per run, and the database allows one run per item that has not ended. The row is written before T3 is called. After a restart, `start` returns the run it finds. If the row has no thread, the driver looks for it in T3 by title and branch, and skips threads that another run has. It starts a new one only when T3 answered and it is not there. Each launch holds the row for 90 seconds, also against another server on the same database. Until then, another `start` is refused.
+- **Events.** `events` reads the thread every four seconds and brings each message once. T3 shows a reply while it is being written, so the last reply of an active run comes when the next message arrives or the run stops. After a turn is rolled back and sent again, the new messages are delivered.
 - **Clones.** [One clone per repository](../apps/server/worktrees.ts) in `<data>/repos/<owner>/<repo>`, in lower case, fetched before every start. T3 makes the worktree from it, on the branch `plu/<item>-<slug>`.
-- **Removal.** `remove` takes the worktree away when the run is over. A worktree with uncommitted files, or with a commit that was never pushed, stays, and the reason comes back. The branch stays in the clone. T3 refuses a branch that exists, so an item whose run died needs a decision about that branch before it can start again.
+- **Removal.** `remove` takes the worktree away when the run is over. A worktree with uncommitted files, with an ignored file such as `.env`, or with a commit that was never pushed, stays, and the reason comes back. Ignored folders such as `node_modules/` do not keep it, and they go with it. The branch stays in the clone. T3 refuses a branch that exists, so an item whose run died needs a decision about that branch before it can start again.
 - **No FUSE.** `start` refuses when the clones or T3's worktrees would be on a FUSE share.
 - **Log.** One JSON line each for `driver.start` (run, item, driver, harness, thread) and `driver.dead` (run, cause).
 
