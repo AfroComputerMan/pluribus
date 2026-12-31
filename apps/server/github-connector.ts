@@ -2,15 +2,18 @@ import type { Database } from "bun:sqlite";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { repoName, taskType, taskTypes, web, type WorkItem } from "../../packages/protocol";
 import {
-  changeFrom,
+  actor,
   envelope,
   factoryLabels,
   issuesNamed,
+  issuesToRead,
   labelsFor,
+  newsSince,
   onlyFactory,
   stepsFrom,
   stepsToMerge,
-  type Change,
+  type Happening,
+  type Merge,
 } from "./github-events";
 import type { projects } from "./projects";
 import { finished, type AuthenticatedActor, type WorkItemEvent } from "./work-item";
@@ -23,20 +26,13 @@ type Factory = {
   items: ReturnType<typeof workItems>;
 };
 type Delivery = { id: string; event: string; action: string | null; repository: string | null };
-type Row = {
-  labels: string[];
-  target: string[] | null;
-  version: number;
-  seen: number;
-  since: number;
+type Row = { version: number; last: string | null; lastAt: number; merged: number };
+type Pull = {
+  url: string;
+  mergedAt: string | null;
+  mergedBy: { __typename: string; login: string } | null;
 };
-type Pull = { url: string; mergedAt: string | null };
-type MergedPull = Pull & { headRefName: string; body: string };
-type Happening = {
-  createdAt: string;
-  actor: { login: string } | null;
-  label?: { name: string };
-};
+type MergedPull = Pull & { updatedAt: string; headRefName: string; body: string };
 type Issue = {
   number: number;
   title: string;
@@ -47,10 +43,10 @@ type Issue = {
   closedByPullRequestsReferences: { nodes: Pull[] };
   timelineItems: { nodes: Happening[] };
 };
-type Page = { nodes: Issue[]; pageInfo: { hasNextPage: boolean; endCursor: string } };
+type Page<T> = { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string } };
 type Board = Pick<
   ReturnType<typeof projects>,
-  "installed" | "connect" | "refresh" | "login" | "webhookSecret" | "readOnly"
+  "installed" | "connect" | "refresh" | "login" | "webhookSecret"
 >;
 type Connection = Awaited<ReturnType<Board["connect"]>>;
 const kinds: Record<(typeof taskTypes)[number], WorkItem["kind"]> = {
@@ -69,28 +65,31 @@ const hour = 3600000;
 const minute = 60000;
 const reconciler: AuthenticatedActor = { kind: "system", name: "github reconcile" };
 
+const who = "actor{__typename login}";
+const pull = "url mergedAt mergedBy{__typename login}";
 const fields = `number title state stateReason updatedAt labels(first:100){nodes{name}}
-  closedByPullRequestsReferences(first:20,includeClosedPrs:true){nodes{url mergedAt}}
-  timelineItems(last:100,itemTypes:[LABELED_EVENT,REOPENED_EVENT]){nodes{
-    ...on LabeledEvent{createdAt actor{login} label{name}}
-    ...on ReopenedEvent{createdAt actor{login}}
+  closedByPullRequestsReferences(first:20){nodes{${pull}}}
+  timelineItems(last:100,itemTypes:[LABELED_EVENT,UNLABELED_EVENT,CLOSED_EVENT,REOPENED_EVENT]){nodes{
+    __typename ...on Node{id}
+    ...on LabeledEvent{createdAt ${who} label{name}} ...on UnlabeledEvent{createdAt ${who} label{name}}
+    ...on ClosedEvent{createdAt ${who}} ...on ReopenedEvent{createdAt ${who}}
   }}`;
-const openIssues = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
-  databaseId
-  issues(first:100,after:$after,states:OPEN,labels:${JSON.stringify(factoryLabels)},orderBy:{field:CREATED_AT,direction:ASC}){
-    pageInfo{hasNextPage endCursor} nodes{${fields}}
-  }
-}}`;
-const oneIssue = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){
-  databaseId
-  issue(number:$number){${fields}}
-}}`;
-const mergedPulls = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){
-  databaseId
-  pullRequests(states:MERGED,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){
-    nodes{url mergedAt headRefName body}
-  }
-}}`;
+const repository = (variables: string, selection: string) =>
+  `query($owner:String!,$name:String!,${variables}){repository(owner:$owner,name:$name){databaseId ${selection}}}`;
+const paged = (selection: string) => `{pageInfo{hasNextPage endCursor} nodes{${selection}}}`;
+const oneIssue = repository("$number:Int!", `issue(number:$number){${fields}}`);
+const labelledIssues = repository(
+  "$after:String",
+  `issues(first:100,after:$after,states:OPEN,labels:${JSON.stringify(factoryLabels)},orderBy:{field:CREATED_AT,direction:ASC})${paged(fields)}`,
+);
+const changedIssues = repository(
+  "$after:String,$since:DateTime!",
+  `issues(first:100,after:$after,filterBy:{since:$since},orderBy:{field:UPDATED_AT,direction:ASC})${paged(fields)}`,
+);
+const mergedPulls = repository(
+  "$after:String",
+  `pullRequests(first:100,after:$after,states:MERGED,orderBy:{field:UPDATED_AT,direction:DESC})${paged(pull + " updatedAt headRefName body")}`,
+);
 
 function log(event: string, fields: object) {
   console.log(JSON.stringify({ at: new Date().toISOString(), log: event, ...fields }));
@@ -112,27 +111,20 @@ function signed(body: Buffer, header: string | null, secret: string | null | und
   const own = createHmac("sha256", secret).update(body).digest();
   return given.length === own.length && timingSafeEqual(given, own);
 }
-function startOf({ timelineItems }: Issue, self: string | undefined) {
-  const starts = timelineItems.nodes.filter(
-    ({ actor, label }) => actor?.login !== self && (!label || factoryLabels.includes(label.name)),
-  );
-  return Math.max(0, ...starts.map(({ createdAt }) => Date.parse(createdAt)));
-}
-function mergedBy(issue: Issue, pulls: MergedPull[], repo: string, since: number) {
-  return [
-    ...pulls.filter((pull) =>
-      issuesNamed(pull.headRefName, pull.body, repo).includes(issue.number),
-    ),
-    ...issue.closedByPullRequestsReferences.nodes,
-  ]
-    .map(({ url, mergedAt }) => ({ url, at: Date.parse(mergedAt ?? "") }))
-    .filter(({ at }) => at >= since)
-    .sort((a, b) => a.at - b.at)
-    .at(-1);
-}
-function explained({ labels, target }: Row, now: string[]) {
-  const within = (some: string[], all: string[]) => some.every((name) => all.includes(name));
-  return (within(now, labels) && within(labels, now)) || (!!target && within(target, now));
+const mergeOf = ({ url, mergedAt, mergedBy }: Pull): Merge => ({
+  pr: url,
+  at: Date.parse(mergedAt ?? ""),
+  by: mergedBy ? actor(mergedBy.__typename, mergedBy.login) : reconciler,
+});
+async function* pages<T>(connection: Connection, query: string, variables = {}) {
+  let after: string | null = null;
+  do {
+    const { issues, pullRequests }: { issues?: Page<T>; pullRequests?: Page<T> } =
+      await connection.read(query, { ...variables, after });
+    const { nodes, pageInfo } = (issues ?? pullRequests)!;
+    yield nodes;
+    after = pageInfo.hasNextPage ? pageInfo.endCursor : null;
+  } while (after);
 }
 
 export function githubConnector(
@@ -177,99 +169,152 @@ export function githubConnector(
 
   const issueUrl = ({ repo }: Factory, number: number | "") =>
     "https://github.com/" + repo + "/issues/" + number;
-  function rowOf({ db }: Factory, item: number): Row {
-    const found = db
-      .query<Omit<Row, "labels" | "target"> & { labels: string; target: string | null }, [number]>(
-        "SELECT labels,target,version,seen,since FROM work_item_labels WHERE item=?",
-      )
-      .get(item);
-    if (!found) return { labels: [], target: null, version: 1, seen: 0, since: 0 };
-    const target = found.target ? JSON.parse(found.target) : null;
-    return { ...found, labels: JSON.parse(found.labels), target };
+  function numberOf(factory: Factory, issue: string | null) {
+    const base = issueUrl(factory, "");
+    if (issue?.toLowerCase().startsWith(base.toLowerCase()))
+      return Number(issue.slice(base.length)) || undefined;
   }
-  function agree({ db }: Factory, item: number, { labels, target, version, seen, since }: Row) {
-    db.run("INSERT OR REPLACE INTO work_item_labels VALUES(?,?,?,?,?,?)", [
-      item,
-      JSON.stringify(labels),
-      target && JSON.stringify(target),
-      version,
-      seen,
-      since,
+  const rowOf = ({ db }: Factory, item: number): Row =>
+    db.query<Row, [number]>("SELECT * FROM work_item_github WHERE item=?").get(item) ?? {
+      version: 1,
+      last: null,
+      lastAt: 0,
+      merged: 0,
+    };
+  function mark({ db }: Factory, issue: number, at: number, merge?: Merge) {
+    db.run("INSERT INTO issue_marks(issue,at,merge) VALUES(?,?,?)", [
+      issue,
+      at,
+      merge ? JSON.stringify(merge) : null,
     ]);
   }
-  function advance({ items }: Factory, item: WorkItem, steps: WorkItemEvent[]) {
-    for (const step of steps) {
-      const result = items.apply(item, step, { specRequiredFor: [] });
-      if (!("item" in result)) throw Error("rejected" in result ? result.rejected : "Item changed");
-      item = result.item;
-    }
-    return item;
-  }
-  function finish(
-    factory: Factory,
-    item: WorkItem,
-    pr: string,
-    at: number,
-    by: AuthenticatedActor,
-  ) {
-    advance(factory, item, stepsToMerge(item.stage, pr, by));
-    agree(factory, item.id, { ...rowOf(factory, item.id), since: at + 1 });
+  const lastMark = ({ db }: Factory) =>
+    db.query<{ seq: number }, []>("SELECT MAX(seq) seq FROM issue_marks").get()!.seq ?? 0;
+  const marksOf = ({ db }: Factory, issue: number, before: number) =>
+    db
+      .query<{ at: number; merge: string | null }, [number, number]>(
+        "SELECT at,merge FROM issue_marks WHERE issue=? AND (seq<=? OR merge IS NOT NULL)",
+      )
+      .all(issue, before);
+  function waiting(factory: Factory) {
+    const { id, db } = factory;
+    const marked = db.query<{ issue: number }, []>("SELECT issue FROM issue_marks").all();
+    const moved = db.query<{ issue: string | null }, [boolean]>(
+      "SELECT issue FROM work_items w LEFT JOIN work_item_github g ON item=id WHERE w.version IS NOT g.version AND (? OR stage NOT IN('done','cancelled'))",
+    );
+    return new Set([
+      ...marked.map(({ issue }) => issue),
+      ...moved.all(writable(id)).map(({ issue }) => numberOf(factory, issue)),
+    ]);
   }
 
-  function follow(
-    factory: Factory,
-    change: Extract<Change, { kind: "labels" }>,
-    by: AuthenticatedActor,
-  ) {
-    const { number, title, labels, at, touched, reopened, started } = change;
-    const issue = issueUrl(factory, number);
-    const known = factory.items.find(issue);
-    if (!known && !labels.length) return "no item";
-    let item = known ?? factory.items.add({ title, kind: kinds[taskType(title)], issue });
+  function follow(factory: Factory, issue: Issue, merges: Merge[], reconciling: boolean) {
+    const { number, title, state, stateReason } = issue;
+    const { db, items } = factory;
+    const open = state === "OPEN";
+    const labels = onlyFactory(issue.labels.nodes);
+    const known = items.find(issueUrl(factory, number));
+    if (!known && (!open || !labels.length)) return;
+    const kind = kinds[taskType(title)];
+    let item = known ?? items.add({ title, kind, issue: issueUrl(factory, number) });
     const row = rowOf(factory, item.id);
-    if (at < Math.max(row.seen, row.since)) return "older than the last one used";
-    const since = Math.max(row.since, started);
-    const over = finished(item.stage);
-    const starts = started > row.since || (started > 0 && touched);
-    if (!starts && (over || (!touched && explained(row, labels)))) return "no new label";
-    const restart: WorkItemEvent[] = [];
-    if (known && reopened && !over) restart.push({ type: "move", to: "cancelled", by });
-    if (over || restart.length) restart.push({ type: "reopen", by });
-    item = advance(factory, item, restart);
-    item = advance(factory, item, stepsFrom(item, labels, by));
-    agree(factory, item.id, { labels, target: null, version: item.version, seen: at, since });
-    return "labels followed";
-  }
-  function cancel(
-    factory: Factory,
-    { number, at }: Extract<Change, { kind: "cancel" }>,
-    by: AuthenticatedActor,
-  ) {
-    const item = factory.items.find(issueUrl(factory, number));
-    if (!item) return "no open item";
-    const row = rowOf(factory, item.id);
-    if (at < Math.max(row.seen, row.since)) return "older than the last one used";
-    if (item.stage === "cancelled") return "no open item";
-    const reopen: WorkItemEvent[] = item.stage === "done" ? [{ type: "reopen", by }] : [];
-    advance(factory, item, [...reopen, { type: "move", to: "cancelled", by }]);
-    agree(factory, item.id, { ...row, seen: at, since: at - 1 });
-    return "cancelled";
-  }
-  function apply(factory: Factory, change: Change, by: AuthenticatedActor) {
-    if (change.kind === "none") return change.reason;
-    if (change.kind === "labels") return follow(factory, change, by);
-    if (change.kind === "cancel") return cancel(factory, change, by);
-    for (const number of change.issues) {
-      const item = factory.items.find(issueUrl(factory, number));
-      if (!item || finished(item.stage) || rowOf(factory, item.id).since > change.at) continue;
-      finish(factory, item, change.pr, change.at, by);
+    const news = newsSince(issue.timelineItems.nodes, row, board.login()!.replace("[bot]", ""));
+    const by = news.by ?? reconciler;
+    function advance(...steps: WorkItemEvent[]) {
+      for (const step of steps) {
+        const result = items.apply(item, step, { specRequiredFor: [] });
+        if (!("item" in result))
+          throw Error("rejected" in result ? result.rejected : "Item changed");
+        item = result.item;
+      }
     }
-    return "merged";
+    const cancel = (by: AuthenticatedActor): WorkItemEvent => ({
+      type: "move",
+      to: "cancelled",
+      by,
+    });
+    const reopen: WorkItemEvent = { type: "reopen", by };
+
+    let { version } = row;
+    const emptied = !labels.length && !news.reopened;
+    const held = emptied && news.touched && !reconciling;
+    const asks = finished(item.stage) ? news.labelled && !emptied : news.touched && !held;
+    if (open && (!known || news.reopened || asks)) {
+      if (known && !finished(item.stage) && news.reopened) advance(cancel(by));
+      if (finished(item.stage)) advance(reopen);
+      advance(...stepsFrom(item, labels, by));
+      ({ version } = item);
+    }
+    if (["NOT_PLANNED", "DUPLICATE"].includes(stateReason ?? "")) {
+      if (item.stage === "done") advance(reopen);
+      if (item.stage !== "cancelled") advance(cancel(by));
+    }
+    const merge = [...merges, ...issue.closedByPullRequestsReferences.nodes.map(mergeOf)]
+      .filter(({ at }) => at > row.merged)
+      .sort((a, b) => a.at - b.at)
+      .at(-1);
+    if (!finished(item.stage)) {
+      if (merge && merge.at > news.reopenedAt && merge.at >= news.labelledAt)
+        advance(...stepsToMerge(item.stage, merge.pr, merge.by));
+      else if (!open && reconciling) advance(cancel(reconciler));
+    }
+    const keep = held && !finished(item.stage);
+    const newest = keep ? undefined : news.newest;
+    db.run("INSERT OR REPLACE INTO work_item_github VALUES(?,?,?,?,?)", [
+      item.id,
+      version,
+      newest?.id ?? row.last,
+      newest ? Date.parse(newest.createdAt) : row.lastAt,
+      merge?.at ?? row.merged,
+    ]);
+    if (version !== item.version && !keep) return item;
   }
-  function tied(factory: Factory, change: Change) {
-    if (change.kind !== "labels" && change.kind !== "cancel") return;
-    const item = factory.items.find(issueUrl(factory, change.number));
-    if (item && rowOf(factory, item.id).seen === change.at) return change.number;
+  async function use(
+    factory: Factory,
+    connection: Connection,
+    issue: Issue,
+    before: number,
+    reconciling: boolean,
+  ) {
+    const { db } = factory;
+    const { number } = issue;
+    const marks = marksOf(factory, number, before);
+    if (marks.some(({ at }) => at > Date.parse(issue.updatedAt))) return false;
+    const merges = marks.flatMap(({ merge }) => (merge ? [JSON.parse(merge) as Merge] : []));
+    const item = db
+      .transaction(() => {
+        db.run("DELETE FROM issue_marks WHERE issue=? AND (seq<=? OR merge IS NOT NULL)", [
+          number,
+          before,
+        ]);
+        return follow(factory, issue, merges, reconciling);
+      })
+      .immediate();
+    if (!item || !writable(factory.id)) return true;
+    const labels = onlyFactory(issue.labels.nodes);
+    const wanted = labelsFor(item, labels);
+    const added = wanted.filter((name) => !labels.includes(name));
+    const removed = labels.filter((name) => !wanted.includes(name));
+    const path = "/issues/" + number + "/labels";
+    const current = () => !marksOf(factory, number, Infinity).length;
+    if (added.length) await connection.write(current, "POST", path, { labels: added });
+    for (const name of removed) await connection.write(current, "DELETE", path + "/" + name);
+    db.run("UPDATE work_item_github SET version=? WHERE item=?", [item.version, item.id]);
+    if (added.length || removed.length) log("labels.sync", { item: item.id, added, removed });
+    return true;
+  }
+  async function read(
+    factory: Factory,
+    connection: Connection,
+    number: number,
+    reconciling = false,
+  ) {
+    for (let reads = 0; reads < maxReads; reads++) {
+      const before = lastMark(factory);
+      const { issue } = await connection.read(oneIssue, { number });
+      if (await use(factory, connection, issue, before, reconciling)) return;
+    }
+    throw Error("GitHub answers with an older issue than its webhook");
   }
 
   async function receive(req: Request) {
@@ -316,108 +361,33 @@ export function githubConnector(
     const factory = factories.get(payload.repository?.id ?? 0);
     if (!factory) return reject(202, "no factory for this repository");
     const { db } = factory;
-    const by: AuthenticatedActor = {
-      kind: payload.sender?.type === "User" ? "human" : "agent",
-      name: payload.sender?.login ?? "github",
-    };
-    if (board.readOnly(factory.id, [factory.repo, payload.repository!.full_name]))
-      return reject(202, "read-only repository");
-    const accept = db.transaction(() => {
-      const seen = db.query("SELECT 1 FROM deliveries WHERE id=? AND result='accepted'");
-      if (seen.get(delivery.id)) {
-        store(db, delivery, "duplicate", "accepted before");
-        return ["duplicate", "accepted before"] as const;
-      }
-      const change = changeFrom(delivery.event, payload, board.login());
-      const unsettled = tied(factory, change);
-      const reason = apply(factory, change, by);
-      store(db, delivery, "accepted", reason, text);
-      return ["accepted", reason, unsettled] as const;
-    });
+    if (db.query("SELECT 1 FROM deliveries WHERE id=? AND result='accepted'").get(delivery.id)) {
+      store(db, delivery, "duplicate", "accepted before");
+      return answer(202, "duplicate", "accepted before");
+    }
+    if (!board.installed(factory.id)) return reject(202, "read-only, or not connected yet");
     try {
-      const [result, reason, unsettled] = accept.immediate();
-      if (unsettled)
-        void enqueue(factory, unsettled, async () =>
-          sync(factory, await connect(factory), unsettled),
-        );
-      return answer(202, result, reason);
+      const found = issuesToRead(delivery.event, payload, board.login());
+      const issues =
+        "none" in found
+          ? []
+          : found.issues.filter(
+              (number) => found.labelled || factory.items.find(issueUrl(factory, number)),
+            );
+      const reason = "none" in found ? found.none : issues.length ? "issue read" : "no item";
+      db.transaction(() => {
+        store(db, delivery, "accepted", reason, text);
+        if ("none" in found) return;
+        for (const number of issues) mark(factory, number, found.at, found.merge);
+      }).immediate();
+      for (const number of issues) void drain(factory, number);
+      return answer(202, "accepted", reason);
     } catch (error) {
-      return reject(500, ("could not be applied: " + error).slice(0, 300));
+      return reject(500, ("could not be stored: " + error).slice(0, 300));
     }
   }
 
-  function settle(factory: Factory, issue: Issue, at: number, pulls?: MergedPull[]) {
-    const { number, title, state, stateReason } = issue;
-    const started = startOf(issue, board.login()?.replace("[bot]", ""));
-    if (state === "OPEN") {
-      const labels = onlyFactory(issue.labels.nodes);
-      const read = { number, title, labels, at, touched: false, reopened: false, started };
-      follow(factory, { kind: "labels", ...read }, reconciler);
-    } else if (stateReason === "NOT_PLANNED" || stateReason === "DUPLICATE")
-      cancel(factory, { kind: "cancel", number, at }, reconciler);
-    const item = factory.items.find(issueUrl(factory, number));
-    if (!pulls || !item || finished(item.stage)) return;
-    const since = Math.max(started, rowOf(factory, item.id).since);
-    const merged = mergedBy(issue, pulls, board.installed(factory.id) ?? factory.repo, since);
-    if (merged) finish(factory, item, merged.url, merged.at, reconciler);
-    else if (state !== "OPEN")
-      advance(factory, item, [{ type: "move", to: "cancelled", by: reconciler }]);
-    agree(factory, item.id, { ...rowOf(factory, item.id), seen: at });
-  }
-  async function repair(
-    factory: Factory,
-    connection: Connection,
-    issue: Issue,
-    pulls?: MergedPull[],
-  ) {
-    const { number } = issue;
-    const url = issueUrl(factory, number);
-    const at = Date.parse(issue.updatedAt);
-    const old = factory.items.find(url);
-    if (old && at < rowOf(factory, old.id).seen) return true;
-    factory.db.transaction(() => settle(factory, issue, at, pulls)).immediate();
-    const item = factory.items.find(url);
-    if (!item) return;
-    const row = rowOf(factory, item.id);
-    if (row.version === item.version || !writable(factory.id)) return;
-    const labels = onlyFactory(issue.labels.nodes);
-    const wanted = labelsFor(item, labels);
-    const added = wanted.filter((name) => !labels.includes(name));
-    const removed = labels.filter((name) => !wanted.includes(name));
-    if (added.length || removed.length) {
-      const pending = { ...row, labels, target: wanted, seen: at };
-      agree(factory, item.id, pending);
-      const path = "/issues/" + number + "/labels";
-      const calls = removed.map((name) => () => connection.write("DELETE", path + "/" + name));
-      if (added.length) calls.unshift(() => connection.write("POST", path, { labels: added }));
-      for (const call of calls) {
-        await call();
-        if (!Bun.deepEquals(rowOf(factory, item.id), pending)) return;
-      }
-      log("labels.sync", { item: item.id, added, removed });
-    }
-    const { version } = item;
-    agree(factory, item.id, { ...row, labels: wanted, target: null, version, seen: at });
-  }
-  async function sync(
-    factory: Factory,
-    connection: Connection,
-    number: number,
-    pulls?: MergedPull[],
-  ) {
-    for (let reads = 0; reads < maxReads; reads++) {
-      const { issue } = await connection.read(oneIssue, { number });
-      if (!(await repair(factory, connection, issue, pulls))) return;
-    }
-    throw Error("GitHub answers with an older issue than its webhook");
-  }
   const connect = ({ id }: Factory) => board.connect(id, writable(id) ? "write" : "read");
-  function numberOf(factory: Factory, { issue }: Pick<WorkItem, "issue">) {
-    const base = issueUrl(factory, "");
-    if (issue?.toLowerCase().startsWith(base.toLowerCase()))
-      return Number(issue.slice(base.length)) || undefined;
-  }
-
   async function guarded(factory: Factory, issue: number | undefined, job: () => Promise<unknown>) {
     try {
       await job();
@@ -432,28 +402,37 @@ export function githubConnector(
     queues.set(factory.id, next);
     return next;
   }
+  const drain = (factory: Factory, number: number) =>
+    enqueue(factory, number, async () => {
+      if (waiting(factory).has(number)) await read(factory, await connect(factory), number);
+    });
   async function reconcile(factory: Factory) {
-    const { id, db, items } = factory;
+    const { db, items } = factory;
+    const began = Date.now();
+    const before = lastMark(factory);
+    const since = db.query<{ at: number }, []>("SELECT at FROM last_reconcile").get()?.at ?? 0;
     const connection = await connect(factory);
-    const listed: Issue[] = [];
-    let after: string | null = null;
-    do {
-      const { issues }: { issues: Page } = await connection.read(openIssues, { after });
-      listed.push(...issues.nodes);
-      after = issues.pageInfo.hasNextPage ? issues.pageInfo.endCursor : null;
-    } while (after);
-    const { pullRequests } = await connection.read(mergedPulls, {});
-    const pulls: MergedPull[] = pullRequests.nodes;
-    for (const issue of listed)
-      await guarded(factory, issue.number, () => repair(factory, connection, issue, pulls));
-    const unwritten = db.query<Pick<WorkItem, "issue">, []>(
-      "SELECT issue FROM work_items JOIN work_item_labels l ON item=id WHERE stage IN ('done','cancelled') AND l.version!=work_items.version",
-    );
-    const rest = [...items.open(), ...(writable(id) ? unwritten.all() : [])]
-      .map((item) => numberOf(factory, item))
-      .filter((number) => number && !listed.some((issue) => issue.number === number));
-    for (const number of rest)
-      await guarded(factory, number, () => sync(factory, connection, number!, pulls));
+    const found = new Map<number, Issue>();
+    for await (const issues of pages<Issue>(connection, labelledIssues))
+      for (const issue of issues) found.set(issue.number, issue);
+    const variables = { since: new Date(since).toISOString() };
+    for await (const issues of pages<Issue>(connection, changedIssues, variables))
+      for (const issue of issues) found.set(issue.number, issue);
+    const repo = board.installed(factory.id)!;
+    for await (const pulls of pages<MergedPull>(connection, mergedPulls)) {
+      const changed = pulls.filter(({ updatedAt }) => Date.parse(updatedAt) >= since);
+      for (const pull of changed)
+        for (const number of issuesNamed(pull.headRefName, pull.body, repo))
+          if (found.has(number) || items.find(issueUrl(factory, number)))
+            mark(factory, number, 0, mergeOf(pull));
+      if (changed.length < pulls.length) break;
+    }
+    for (const [number, issue] of found)
+      await guarded(factory, number, () => use(factory, connection, issue, before, true));
+    for (const number of waiting(factory))
+      if (number && !found.has(number))
+        await guarded(factory, number, () => read(factory, connection, number, true));
+    db.run("INSERT OR REPLACE INTO last_reconcile(rowid,at) VALUES(1,?)", [began - hour]);
   }
 
   async function discover() {
@@ -468,20 +447,18 @@ export function githubConnector(
     receive,
     attach(factory: Factory) {
       prepare(factory.db);
-      factory.db.run(
-        "CREATE TABLE IF NOT EXISTS work_item_labels(item INTEGER PRIMARY KEY,labels TEXT,target TEXT,version INTEGER,seen INTEGER,since INTEGER)",
-      );
+      for (const table of [
+        "work_item_github(item INTEGER PRIMARY KEY,version INTEGER,last TEXT,lastAt INTEGER,merged INTEGER)",
+        "issue_marks(seq INTEGER PRIMARY KEY AUTOINCREMENT,issue INTEGER,at INTEGER,merge TEXT)",
+        "last_reconcile(at INTEGER)",
+      ])
+        factory.db.run("CREATE TABLE IF NOT EXISTS " + table);
       factories.set(factory.id, factory);
     },
     moved(id: number, itemId: number) {
       const factory = factories.get(id);
-      const item = factory?.items.get(itemId);
-      const number = factory && item && numberOf(factory, item);
-      if (!number || !writable(id)) return;
-      return enqueue(factory, number, async () => {
-        if (factory.items.get(itemId)?.version === rowOf(factory, itemId).version) return;
-        await sync(factory, await board.connect(id, "write"), number);
-      });
+      const number = factory && numberOf(factory, factory.items.get(itemId)?.issue ?? null);
+      if (number && writable(id)) return drain(factory, number);
     },
     async tick() {
       const all = [...factories.values()];
@@ -490,7 +467,8 @@ export function githubConnector(
         for (const db of [main, ...all.map((factory) => factory.db)])
           db.run("DELETE FROM deliveries WHERE at<?", [oldest]);
       });
-      if (all.some(({ id }) => !board.installed(id))) await hourly("refresh", discover);
+      await hourly("refresh", discover);
+      for (const { id } of all) if (!board.installed(id)) due.delete("reconcile " + id);
       const ready = all.filter(({ id }) => board.installed(id));
       await Promise.all(
         ready.map((factory) =>

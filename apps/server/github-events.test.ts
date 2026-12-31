@@ -1,6 +1,14 @@
 import { expect, test } from "bun:test";
 import { workItemStages, type WorkItem } from "../../packages/protocol";
-import { changeFrom, issuesNamed, labelsFor, stepsFrom, stepsToMerge } from "./github-events";
+import {
+  issuesNamed,
+  issuesToRead,
+  labelsFor,
+  newsSince,
+  stepsFrom,
+  stepsToMerge,
+  type Happening,
+} from "./github-events";
 import { transition, type AuthenticatedActor } from "./work-item";
 
 type Stage = WorkItem["stage"];
@@ -92,11 +100,8 @@ test("labels take an item from every open stage to theirs by legal moves", () =>
 
 const issue = {
   number: 5,
-  title: "Export receipts",
-  state: "open",
-  state_reason: null as string | null,
   updated_at: "2026-12-31T10:00:00Z",
-  labels: [{ name: "bug" }, { name: "agent-working" }, { name: "ready-for-agent" }],
+  labels: [{ name: "bug" }, { name: "agent-working" }],
 };
 const at = Date.parse(issue.updated_at);
 const envelope = {
@@ -110,58 +115,22 @@ const pull = {
   head: { ref: "issue-5-export" },
 };
 
-test("each GitHub event becomes its change, and everything else is stored without one", () => {
-  const labels = ["ready-for-agent", "agent-working"];
-  const read = {
-    kind: "labels",
-    number: 5,
-    title: issue.title,
-    labels,
-    at,
-    touched: false,
-    reopened: false,
-    started: 0,
-  };
-  const label = { name: "agent-working" };
-  const closed = { ...issue, state: "closed" };
-  const none = { kind: "none", reason: expect.any(String) };
+test("each GitHub event names the issues to read, and everything else is stored without one", () => {
+  const read = { issues: [5], at, labelled: true };
+  const none = { none: expect.any(String) };
   const cases: [string, string, object, object][] = [
-    ["issues", "labeled", { issue, label }, { ...read, touched: true, started: at }],
-    ["issues", "labeled", { issue, label: { name: "bug" } }, read],
-    ["issues", "unlabeled", { issue, label }, { ...read, touched: true }],
-    ["issues", "labeled", { issue: { ...issue, labels: [{ name: "bug" }] }, label }, none],
-    ["issues", "unlabeled", { issue: { ...issue, labels: [] }, label }, none],
-    ["issues", "labeled", { issue: closed, label }, none],
-    [
-      "issues",
-      "closed",
-      { issue: { ...closed, state_reason: "not_planned" } },
-      { kind: "cancel", number: 5, at },
-    ],
-    [
-      "issues",
-      "closed",
-      { issue: { ...closed, state_reason: "duplicate" } },
-      { kind: "cancel", number: 5, at },
-    ],
-    ["issues", "closed", { issue: { ...closed, state_reason: "completed" } }, none],
-    ["issues", "closed", { issue: closed }, none],
-    ["issues", "reopened", { issue }, { ...read, touched: true, reopened: true, started: at }],
-    [
-      "issues",
-      "reopened",
-      { issue: { ...issue, labels: [] } },
-      { ...read, labels: [], touched: true, reopened: true, started: at },
-    ],
+    ["issues", "labeled", { issue }, read],
+    ["issues", "unlabeled", { issue: { ...issue, labels: [] } }, { ...read, labelled: false }],
+    ["issues", "closed", { issue }, read],
+    ["issues", "reopened", { issue }, read],
     ["issues", "opened", { issue }, none],
-    ["pull_request", "closed", { pull_request: pull }, { kind: "merge", issues: [5, 8], pr, at }],
-    ["pull_request", "closed", { pull_request: { ...pull, merged_at: null } }, none],
     [
       "pull_request",
       "closed",
-      { pull_request: { ...pull, body: null, head: { ref: "tidy" } } },
-      none,
+      { pull_request: pull },
+      { issues: [5, 8], at: 0, labelled: false, merge: { pr, at, by } },
     ],
+    ["pull_request", "closed", { pull_request: { ...pull, merged_at: null } }, none],
     ["pull_request", "opened", { pull_request: { ...pull, merged_at: null } }, none],
     ["issue_comment", "created", { issue }, none],
     ["pull_request_review", "submitted", { pull_request: { html_url: pr } }, none],
@@ -169,20 +138,65 @@ test("each GitHub event becomes its change, and everything else is stored withou
     ["workflow_run", "completed", {}, none],
     ["something_new", "happened", {}, none],
   ];
-  for (const [event, action, payload, change] of cases)
+  for (const [event, action, payload, found] of cases)
     expect([
       event,
       action,
-      changeFrom(event, { action, ...envelope, ...payload }, undefined),
-    ]).toEqual([event, action, change] as never);
+      issuesToRead(event, { action, ...envelope, ...payload }, undefined),
+    ]).toEqual([event, action, found] as never);
 });
 
 test("an event the App itself caused is ignored", () => {
   const sender = { login: "pluribus-factory[bot]", type: "Bot" };
-  const payload = { ...envelope, action: "labeled", issue, label: { name: "ci-wait" } };
-  const from = (self: string) => changeFrom("issues", { ...payload, sender }, self).kind;
-  expect(from("pluribus-factory[bot]")).toBe("none");
-  expect(from("other-factory[bot]")).toBe("labels");
+  const payload = { ...envelope, action: "labeled", issue, sender };
+  expect(issuesToRead("issues", payload, "pluribus-factory[bot]")).toHaveProperty("none");
+  expect(issuesToRead("issues", payload, "other-factory[bot]")).toHaveProperty("issues", [5]);
+});
+
+test("the news of an issue is what others did since the last event used", () => {
+  const happening = (
+    id: string,
+    __typename: Happening["__typename"],
+    second: number,
+    label?: string,
+    login: string | null = "sam",
+  ): Happening => ({
+    id,
+    __typename,
+    createdAt: `2026-12-31T10:00:0${second}Z`,
+    actor: login ? { __typename: login === "sam" ? "User" : "Bot", login } : null,
+    ...(label ? { label: { name: label } } : {}),
+  });
+  const timeline = [
+    happening("a", "LabeledEvent", 1, "ready-for-agent"),
+    happening("b", "ClosedEvent", 2),
+    happening("c", "LabeledEvent", 2, "needs-info", "helper"),
+    happening("d", "ReopenedEvent", 2, undefined, null),
+    happening("e", "UnlabeledEvent", 3, "needs-info", "helper"),
+    happening("f", "LabeledEvent", 4, "ci-wait", "pluribus-factory"),
+    happening("g", "LabeledEvent", 5, "bug"),
+  ];
+  const read = (last: string | null, second: number, from = timeline) => {
+    const { newest, by, ...news } = newsSince(from, { last, lastAt: at + second * 1000 }, self);
+    return [newest?.id, by?.name, ...Object.entries(news).flatMap(([k, v]) => (v ? [k] : []))];
+  };
+  const self = "pluribus-factory";
+  const times = ["labelledAt", "reopenedAt"];
+  expect(read(null, 0)).toEqual(["g", "helper", "touched", "labelled", "reopened", ...times]);
+  expect(read("a", 1)).toEqual(["g", "helper", "touched", "reopened", ...times]);
+  expect(read("c", 2)).toEqual(["g", "helper", "touched", "reopened", ...times]);
+  expect(read("d", 2)).toEqual(["g", "helper", "touched", ...times]);
+  expect(read("e", 3)).toEqual(["g", undefined, ...times]);
+  expect(read("g", 5)).toEqual([undefined, undefined, ...times]);
+  expect(read("gone", 2)).toEqual(["g", "helper", "touched", ...times]);
+  expect(read("g", 5, timeline.slice(0, 3))).toEqual([undefined, undefined, "labelledAt"]);
+  expect(read(null, 0, timeline.slice(2, 4))).toEqual([
+    "d",
+    "helper",
+    "touched",
+    "reopened",
+    "reopenedAt",
+  ]);
 });
 
 test("a pull request names an issue by its branch or a closing word", () => {

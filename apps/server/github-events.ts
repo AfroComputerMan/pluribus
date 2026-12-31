@@ -4,20 +4,14 @@ import { mergeable, moves, type AuthenticatedActor, type WorkItemEvent } from ".
 
 type Stage = WorkItem["stage"];
 type State = Pick<WorkItem, "stage" | "waitingOnYou">;
-export type Change =
-  | {
-      kind: "labels";
-      number: number;
-      title: string;
-      labels: string[];
-      at: number;
-      touched: boolean;
-      reopened: boolean;
-      started: number;
-    }
-  | { kind: "cancel"; number: number; at: number }
-  | { kind: "merge"; issues: number[]; pr: string; at: number }
-  | { kind: "none"; reason: string };
+export type Merge = { pr: string; at: number; by: AuthenticatedActor };
+export type Happening = {
+  id: string;
+  __typename: "LabeledEvent" | "UnlabeledEvent" | "ClosedEvent" | "ReopenedEvent";
+  createdAt: string;
+  actor: { __typename: string; login: string } | null;
+  label?: { name: string };
+};
 
 export const factoryLabels = [
   "ready-for-agent",
@@ -96,12 +90,8 @@ export const envelope = z
   })
   .passthrough();
 const issueEvent = z.object({
-  label: z.object({ name: z.string() }).nullish(),
   issue: z.object({
     number: z.number(),
-    title: z.string(),
-    state: z.string(),
-    state_reason: z.string().nullish(),
     updated_at: z.string(),
     labels: z.array(z.object({ name: z.string() })),
   }),
@@ -114,40 +104,69 @@ const pullEvent = z.object({
     head: z.object({ ref: z.string() }),
   }),
 });
+export const actor = (type: string | undefined, name: string): AuthenticatedActor => ({
+  kind: type === "User" ? "human" : "agent",
+  name,
+});
 
-export function changeFrom(
+export function issuesToRead(
   event: string,
   payload: z.infer<typeof envelope>,
   self: string | undefined,
-): Change {
+): { issues: number[]; at: number; labelled: boolean; merge?: Merge } | { none: string } {
   const { action, sender, repository } = payload;
-  const none = (reason: string): Change => ({ kind: "none", reason });
-  if (self && sender?.login === self) return none("the App's own event");
-  if (event === "issues" && action === "closed") {
-    const { issue } = issueEvent.parse(payload);
-    return ["not_planned", "duplicate"].includes(issue.state_reason ?? "")
-      ? { kind: "cancel", number: issue.number, at: Date.parse(issue.updated_at) }
-      : none("a completed issue waits for its merge or the reconcile");
-  }
-  if (event === "issues" && ["labeled", "unlabeled", "reopened"].includes(action ?? "")) {
-    const { issue, label } = issueEvent.parse(payload);
-    const { number, title } = issue;
-    const labels = onlyFactory(issue.labels);
-    const reopened = action === "reopened";
-    if (issue.state !== "open") return none("the issue is closed");
-    if (!labels.length && !reopened) return none("no factory label");
-    const at = Date.parse(issue.updated_at);
-    const touched = reopened || factoryLabels.includes(label?.name ?? "");
-    const started = touched && action !== "unlabeled" ? at : 0;
-    return { kind: "labels", number, title, labels, at, touched, reopened, started };
+  if (sender?.login === self) return { none: "the App's own event" };
+  const changes = ["labeled", "unlabeled", "closed", "reopened"];
+  if (event === "issues" && changes.includes(action ?? "")) {
+    const { number, updated_at, labels } = issueEvent.parse(payload).issue;
+    const labelled = onlyFactory(labels).length > 0;
+    return { issues: [number], at: Date.parse(updated_at), labelled };
   }
   if (event === "pull_request" && action === "closed") {
     const { html_url, merged_at, body, head } = pullEvent.parse(payload).pull_request;
-    if (!merged_at) return none("closed without a merge");
+    if (!merged_at) return { none: "closed without a merge" };
     const issues = issuesNamed(head.ref, body ?? "", repository?.full_name ?? "");
-    return issues.length
-      ? { kind: "merge", issues, pr: html_url, at: Date.parse(merged_at) }
-      : none("names no issue");
+    const by = actor(sender?.type, sender?.login ?? "github");
+    const merge = { pr: html_url, at: Date.parse(merged_at), by };
+    return { issues, at: 0, labelled: false, merge };
   }
-  return none("not used yet");
+  return { none: "not used yet" };
+}
+
+export function newsSince(
+  timeline: Happening[],
+  { last, lastAt }: { last: string | null; lastAt: number },
+  self: string,
+) {
+  const news = {
+    touched: false,
+    labelled: false,
+    reopened: false,
+    labelledAt: 0,
+    reopenedAt: 0,
+    by: undefined as AuthenticatedActor | undefined,
+    newest: undefined as Happening | undefined,
+  };
+  const used = timeline.findIndex(({ id }) => id === last);
+  let open = timeline.find(({ label }) => !label)?.__typename !== "ReopenedEvent";
+  for (const [index, happening] of timeline.entries()) {
+    const { __typename, createdAt, label, actor: who } = happening;
+    const at = Date.parse(createdAt);
+    const fresh = used < 0 ? at > lastAt : index > used;
+    if (fresh) news.newest = happening;
+    if (label && (who?.login === self || !factoryLabels.includes(label.name))) continue;
+    if (fresh && who) news.by = actor(who.__typename, who.login);
+    if (label) {
+      news.touched ||= fresh;
+      if (__typename !== "LabeledEvent" || !open) continue;
+      news.labelled ||= fresh;
+      news.labelledAt = at;
+    } else {
+      open = __typename === "ReopenedEvent";
+      if (!open) continue;
+      news.reopened ||= fresh;
+      news.reopenedAt = at;
+    }
+  }
+  return news;
 }

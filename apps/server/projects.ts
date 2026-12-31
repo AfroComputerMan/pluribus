@@ -83,7 +83,6 @@ export function projects(
   let repositories: string[] = [];
   let connected = new Map<string, Installation>();
   let protectedRepos: string[] = [];
-  let leftOut = new Set<number>();
   let loading = false,
     warning: string | undefined;
   const list = () =>
@@ -120,6 +119,7 @@ export function projects(
     const found = installed(id);
     if (!app || !found) throw Error("GitHub App not installed");
     const [repo, installation] = found;
+    await authorize(repo, installation);
     const token = await installationToken(installation, { issues, pull_requests: "read" });
     return {
       async read(query: string, variables: object) {
@@ -131,8 +131,9 @@ export function projects(
         if (errors || data?.repository?.databaseId !== id) throw Error("GitHub read failed");
         return data.repository;
       },
-      async write(method: "POST" | "DELETE", path: string, body?: object) {
+      async write(current: () => boolean, method: "POST" | "DELETE", path: string, body?: object) {
         await authorize(repo, installation);
+        if (!current()) throw Error("The issue changed meanwhile");
         return await github("/repos/" + repo + path, token, body, method);
       },
     };
@@ -224,7 +225,6 @@ export function projects(
         const auth = createAppAuth(app);
         const jwt = await auth({ type: "app" });
         const next = new Map<string, Installation>();
-        const refused = new Set<number>();
         for (let page = 1; ; page++) {
           const installs = await github("/app/installations?per_page=100&page=" + page, jwt.token);
           for (const installation of installs) {
@@ -256,7 +256,6 @@ export function projects(
                   } catch (error) {
                     if (repository || (error as Error).message !== "Read-only repository")
                       throw error;
-                    refused.add(r.id);
                     continue;
                   }
                   next.set(target, { installation: installation.id, id: r.id });
@@ -267,7 +266,6 @@ export function projects(
           if (installs.length < 100) break;
         }
         connected = next;
-        leftOut = refused;
         if (
           repository &&
           permitted(repository) &&
@@ -493,11 +491,6 @@ export function projects(
     callback,
     installed: (id: number) => installed(id)?.[0],
     connect,
-    readOnly: (id: number, names: string[]) =>
-      leftOut.has(id) ||
-      protectedRepos.some((repo) =>
-        names.some((name) => name.toLowerCase() === repo.toLowerCase()),
-      ),
     login: () => app && app.slug + "[bot]",
     webhookSecret: () => process.env.GITHUB_WEBHOOK_SECRET || app?.webhookSecret,
     protect(repos: string[]) {
