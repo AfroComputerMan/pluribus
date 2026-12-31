@@ -199,12 +199,13 @@ export function githubConnector(
   function waiting(factory: Factory) {
     const { id, db } = factory;
     const marked = db.query<{ issue: number }, []>("SELECT issue FROM issue_marks").all();
-    const moved = db.query<{ issue: string | null }, [boolean]>(
-      "SELECT issue FROM work_items w LEFT JOIN work_item_github g ON item=id WHERE w.version IS NOT g.version AND (? OR stage NOT IN('done','cancelled'))",
+    const moved = db.query<{ issue: string | null }, []>(
+      "SELECT issue FROM work_items w LEFT JOIN work_item_github g ON item=id WHERE w.version IS NOT g.version",
     );
+    const unwritten = writable(id) ? moved.all() : [];
     return new Set([
       ...marked.map(({ issue }) => issue),
-      ...moved.all(writable(id)).map(({ issue }) => numberOf(factory, issue)),
+      ...unwritten.map(({ issue }) => numberOf(factory, issue)),
     ]);
   }
 
@@ -276,7 +277,8 @@ export function githubConnector(
     before: number,
     reconciling: boolean,
   ) {
-    const { db } = factory;
+    if (!board.installed(factory.id)) throw Error("Repository access changed");
+    const { db, items } = factory;
     const { number } = issue;
     const marks = marksOf(factory, number, before);
     if (marks.some(({ at }) => at > Date.parse(issue.updatedAt))) return false;
@@ -296,7 +298,8 @@ export function githubConnector(
     const added = wanted.filter((name) => !labels.includes(name));
     const removed = labels.filter((name) => !wanted.includes(name));
     const path = "/issues/" + number + "/labels";
-    const current = () => !marksOf(factory, number, Infinity).length;
+    const current = () =>
+      items.get(item.id)?.version === item.version && !marksOf(factory, number, Infinity).length;
     if (added.length) await connection.write(current, "POST", path, { labels: added });
     for (const name of removed) await connection.write(current, "DELETE", path + "/" + name);
     db.run("UPDATE work_item_github SET version=? WHERE item=?", [item.version, item.id]);
@@ -429,7 +432,8 @@ export function githubConnector(
     }
     for (const [number, issue] of found)
       await guarded(factory, number, () => use(factory, connection, issue, before, true));
-    for (const number of waiting(factory))
+    const open = items.open().map(({ issue }) => numberOf(factory, issue));
+    for (const number of new Set([...waiting(factory), ...open]))
       if (number && !found.has(number))
         await guarded(factory, number, () => read(factory, connection, number, true));
     db.run("INSERT OR REPLACE INTO last_reconcile(rowid,at) VALUES(1,?)", [began - hour]);
@@ -458,7 +462,7 @@ export function githubConnector(
     moved(id: number, itemId: number) {
       const factory = factories.get(id);
       const number = factory && numberOf(factory, factory.items.get(itemId)?.issue ?? null);
-      if (number && writable(id)) return drain(factory, number);
+      if (number) return drain(factory, number);
     },
     async tick() {
       const all = [...factories.values()];

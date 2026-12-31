@@ -222,6 +222,7 @@ export function projects(
         else repositories = names.trim().split("\n").filter(Boolean);
       }
       if (app) {
+        const guard = protectedRepos;
         const auth = createAppAuth(app);
         const jwt = await auth({ type: "app" });
         const next = new Map<string, Installation>();
@@ -252,7 +253,7 @@ export function projects(
                 ) {
                   const target = repository ?? r.full_name;
                   try {
-                    await checkTarget(protectedRepos, target, r.id);
+                    await checkTarget(guard, target, r.id);
                   } catch (error) {
                     if (repository || (error as Error).message !== "Read-only repository")
                       throw error;
@@ -265,6 +266,7 @@ export function projects(
           }
           if (installs.length < 100) break;
         }
+        if (guard !== protectedRepos) return false;
         connected = next;
         if (
           repository &&

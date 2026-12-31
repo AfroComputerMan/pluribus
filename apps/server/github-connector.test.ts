@@ -609,17 +609,19 @@ test("a forged delivery that used an id first, and a repository without a factor
 
 test("a delivery is stored together with the issue it names or not at all, and outlives a failed read and a restart", async () => {
   const hub = await started(["ready-for-agent"]);
-  const [closed] = hub.change(5, { closed: "COMPLETED" });
+  await hub.act(5, { closed: "NOT_PLANNED" });
+  const [reopened] = hub.change(5, { open: true });
+  hub.calls.length = 0;
   hub.db.run(
     "CREATE TRIGGER full BEFORE INSERT ON issue_marks BEGIN SELECT RAISE(ABORT,'disk full'); END",
   );
-  expect((await deliver(hub.send, "one", closed!)).status).toBe(500);
-  expect(deliveries(hub.db)).toEqual([]);
+  expect((await deliver(hub.send, "one", reopened!)).status).toBe(500);
+  expect(deliveries(hub.db)).toHaveLength(1);
   hub.db.run("DROP TRIGGER full");
   hub.failing.add("read 5");
-  expect((await deliver(hub.send, "one", closed!)).status).toBe(202);
+  expect((await deliver(hub.send, "one", reopened!)).status).toBe(202);
   await hub.done();
-  expect([hub.state(), hub.calls]).toEqual(["ready", ["read 5"]]);
+  expect([hub.state(), hub.calls]).toEqual(["cancelled", ["read 5"]]);
 
   hub.failing.clear();
   hub.db.run("UPDATE last_reconcile SET at=?", [Date.now() + 1]);
@@ -627,7 +629,7 @@ test("a delivery is stored together with the issue it names or not at all, and o
   restarted.attach({ id: shop.id, repo: shop.full_name, db: hub.db, items: hub.items });
   hub.calls.length = 0;
   await restarted.tick();
-  expect([hub.state(), hub.calls]).toEqual(["cancelled", [...pass, "read 5"]]);
+  expect([hub.state(), hub.calls]).toEqual(["inbox", [...pass, "read 5"]]);
 });
 
 test("rejected deliveries stop at the newest 1,000 and the hourly job drops rows after 30 days", async () => {
@@ -828,6 +830,22 @@ test("a repository of the main factory takes no delivery and no read, by name or
   expect(deliveries(hub.db).at(-1)).toMatchObject({ result: "duplicate" });
 });
 
+test("a refresh in progress cannot reconnect a repository that just became protected", async () => {
+  const hub = await started([]);
+  repositories["orchard/renamed"] = shop.id;
+  onLookup = async () => void hub.board.protect(["orchard/renamed"]);
+  await hub.board.refresh();
+  await hub.event(queued);
+  expect(deliveries(hub.main)).toMatchObject([{ result: "rejected" }]);
+  expect(deliveries(hub.db)).toEqual([]);
+});
+
+test("an issue read in progress cannot move an item after its repository becomes protected", async () => {
+  const hub = await started(["ready-for-agent"]);
+  hub.hooks.onRead = async () => void hub.board.protect([shop.full_name]);
+  expect(await hub.act(5, { labels: ["agent-working"] })).toBe("ready");
+});
+
 test("a repository that became protected after the read gets no write", async () => {
   const hub = await started([]);
   hub.hooks.onRead = async () => void (repositories["orchard/main"] = shop.id);
@@ -845,7 +863,7 @@ test("a name that now belongs to another repository is not followed", async () =
   expect(hub.items.open()).toEqual([]);
 });
 
-test("the reconcile only reads a repository that is not named, and asks again for an item reopened here", async () => {
+test("reconcile checks open items without labels and local reopenings in a read-only repository", async () => {
   const hub = await started(["ready-for-agent"], { labelRepos: "" });
   hub.issue(6, ["ready-for-agent"]);
   hub.issue(7, ["ready-for-agent"]);
@@ -857,7 +875,7 @@ test("the reconcile only reads a repository that is not named, and asks again fo
   await hub.move(5, "building");
   hub.calls.length = 0;
   await hub.reconcile();
-  expect(hub.calls).toEqual(pass);
+  expect(hub.calls).toEqual([...pass, "read 6"]);
   expect([5, 6, 7].map(hub.state)).toEqual(["building", "inbox", "cancelled"]);
   expect([hub.access(), logs]).toEqual(["read", []]);
 
@@ -1085,6 +1103,29 @@ test("labels a person changes while Pluribus writes are kept, whenever that happ
   }
 });
 
+for (const action of ["add", "remove"]) {
+  test("a newer factory move stops a pending label " + action + " during authorization", async () => {
+    const hub = await started(["ready-for-agent"]);
+    const hook = action === "add" ? "onRead" : "onWrite";
+    hub.hooks[hook] = async () => {
+      hub.hooks[hook] = async () => {};
+      onLookup = async () => {
+        onLookup = async () => {};
+        hub.items.apply(
+          hub.item(),
+          { type: "move", to: "ready", by: foreman },
+          { specRequiredFor: [] },
+        );
+      };
+    };
+    await hub.move(5, "building");
+    expect(hub.writes()).toEqual(
+      action === "add" ? [] : ["add agent-working", "remove agent-working"],
+    );
+    expect(hub.labels()).toEqual(["ready-for-agent"]);
+  });
+}
+
 test("an empty label set waits for the reconcile, which alone takes it as an answer", async () => {
   const hub = await started(["ready-for-agent"]);
   expect(await hub.act(5, { labels: [] })).toBe("ready");
@@ -1146,6 +1187,11 @@ test("an issue closed as completed keeps its item until its merge or the reconci
   await hub.reconcile();
   expect([hub.state(), hub.labels()]).toEqual(["cancelled", []]);
   expect(hub.history().at(-1)).toMatchObject({ actor: "system", name: "github reconcile" });
+  await hub.reconcile();
+  await hub.reconcile();
+  await hub.move(5, "reopen");
+  await hub.reconcile();
+  expect(hub.state()).toBe("cancelled");
 });
 
 test("a reopened issue starts over without its approval, however late that is noticed", async () => {
