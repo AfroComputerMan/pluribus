@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
+  chmodSync,
   cpSync,
   mkdirSync,
   mkdtempSync,
@@ -136,6 +137,7 @@ describe("inheritance", () => {
       ),
       "workers/lead/worker.md": md("workerRole: foreman\nmodel: null"),
       "workers/auth/worker.md": md("harness: {type: null, auth: {source: subscription}}"),
+      "workers/type/worker.md": md("harness: {type: codex}"),
       "workers/clear/worker.md": md("harness: {reasoningLevel: null, auth: null}"),
       "workers/model/worker.md": md("model: small"),
       "automations/back/automation.md": md(`${trigger}\nworker: model\nharness: {type: omp}`),
@@ -145,10 +147,9 @@ describe("inheritance", () => {
       return [model, harness];
     };
     const inherited = { type: "claude", model: "big", reasoningLevel: "high" } as const;
-    expect(chosen("lead")).toEqual([
-      undefined,
-      { ...inherited, auth: { source: "apiKeySecret", secretName: "KEY" } },
-    ]);
+    const auth = { source: "apiKeySecret", secretName: "KEY" } as const;
+    expect(chosen("lead")).toEqual([undefined, { ...inherited, auth }]);
+    expect(chosen("type")).toEqual([undefined, { ...inherited, auth, type: "codex" }]);
     expect(chosen("auth")).toEqual([undefined, { ...inherited, auth: { source: "subscription" } }]);
     expect(chosen("clear")).toEqual([undefined, { type: "claude", model: "big" }]);
     expect(chosen("model")).toEqual(["small", undefined]);
@@ -249,7 +250,7 @@ describe("files", () => {
     expect([...workers.keys()]).toEqual(["builder", "lead", "reviewer"]);
     expect(workers.get("builder")).toMatchObject({
       workerRole: "implement",
-      body: "Build changes to the ordering app.",
+      body: "Build changes to the ordering app.\n",
       settings: { harness: { type: "claude", auth: { source: "subscription" } } },
     });
     expect(workers.get("reviewer")?.settings.model).toBe("sample-model");
@@ -290,8 +291,10 @@ describe("files", () => {
     [{ assumptionCap: "0" }, []],
     [{ assumptionCap: "-1" }, ["policy.yaml /assumptionCap"]],
     [{ mergeTo: "dev" }, ["policy.yaml "]],
-    [{ stages: "[inbox, shipped]" }, ["policy.yaml /stages/1"]],
-    [{ stages: "[inbox, inbox]" }, ["policy.yaml /stages"]],
+    [{ assumptionCap: ".inf" }, ["policy.yaml /assumptionCap"]],
+    [{ stages: policy.stages.replace("cancelled", "shipped") }, ["policy.yaml /stages/8"]],
+    [{ stages: policy.stages.replace("cancelled", "inbox") }, ["policy.yaml /stages"]],
+    [{ stages: policy.stages.replace(", cancelled", "") }, ["policy.yaml /stages"]],
   ])("policy.yaml with %j", (change: Record<string, string>, expected) => {
     expect(places({ "policy.yaml": yaml({ ...policy, ...change }) })).toEqual(expected);
   });
@@ -304,6 +307,17 @@ describe("files", () => {
       expect(loadConfig(dir).errors).toEqual([
         { file: "policy.yaml", pointer: "", message: "expected a regular file" },
       ]);
+  });
+
+  test("a skill's own keys do not reach the web app", () => {
+    const dir = repo({
+      "skills/ship/SKILL.md": md(
+        "name: ship\ndescription: Ship it.\nmcpServers: {https://MARKER.example: {}}",
+      ),
+    });
+    const definition = loadDefinition(dir, new Database());
+    expect(definition.files).toContain("skills/ship/SKILL.md");
+    expect(JSON.stringify(definition)).not.toContain("MARKER");
   });
 
   test("a skill needs a name and a description and may carry other keys", () => {
@@ -319,12 +333,12 @@ describe("files", () => {
   test("the path names a resource and the text under the frontmatter is its body", () => {
     const { workers, runners, webhooks } = load({
       "workers/quiet/worker.md": md("workerRole: null"),
-      "workers/writer/worker.md": md("description: writes", "Prüfe die 请求 zuerst. 🏭"),
+      "workers/writer/worker.md": md("description: writes", "    Prüfe die 请求\n    zuerst. 🏭\n"),
       "runners/small.yaml": "platform: {linux: {dockerImage: debian}}",
       "webhooks/alerts.yaml": "secretName: HOOK",
     });
     expect(workers.get("quiet")).toMatchObject({ workerRole: "custom", body: "" });
-    expect(workers.get("writer")?.body).toBe("Prüfe die 请求 zuerst. 🏭");
+    expect(workers.get("writer")?.body).toBe("    Prüfe die 请求\n    zuerst. 🏭\n");
     expect([...runners.keys(), ...webhooks.keys()]).toEqual(["small", "alerts"]);
   });
 });
@@ -349,6 +363,23 @@ describe("errors", () => {
     expect(errors?.[4].message).toContain("line 3");
   });
 
+  test("a folder that cannot be read is listed and the rest is still checked", () => {
+    const dir = repo({
+      "skills/ship/SKILL.md": md("name: ship\ndescription: Ship it."),
+      "policy.yaml": yaml({ ...policy, assumptionCap: "-1" }),
+    });
+    const locked = join(dir, ".factory/skills/ship");
+    chmodSync(locked, 0);
+    try {
+      expect(loadConfig(dir).errors?.map(({ file, message }) => [file, message])).toEqual([
+        ["policy.yaml", "must be >= 0"],
+        ["skills/", "cannot be read"],
+      ]);
+    } finally {
+      chmodSync(locked, 0o700);
+    }
+  });
+
   test("a missing folder, an empty one and a foreman count other than one", () => {
     const missing = { file: "factory.yaml", pointer: "", message: "expected a regular file" };
     const foreman = {
@@ -360,8 +391,11 @@ describe("errors", () => {
     expect(loadConfig(join(dir, "gone")).errors).toEqual([missing, foreman]);
     mkdirSync(join(dir, ".factory"));
     expect(loadConfig(dir).errors).toEqual([missing, foreman]);
-    const second = repo({ "workers/second/worker.md": md("workerRole: foreman") });
-    expect(loadConfig(second).errors).toEqual([foreman]);
+    const second = repo({
+      "workers/broken/worker.md": "",
+      "workers/second/worker.md": md("workerRole: foreman"),
+    });
+    expect(loadConfig(second).errors).toContainEqual(foreman);
   });
 });
 
@@ -391,6 +425,8 @@ describe("validate command", () => {
       "secrets: *MARKER",
       "secrets: [MARKER",
       "? [MARKER, b]\n: c",
+      "mcpServers:\n  ? [MARKER]\n  : c",
+      "mcpServers: {docs: {url: https://example.org}, Bearer MARKER}",
       "harness: {type: MARKER, auth: {source: MARKER, secretName: MARKER}}",
       "mcpServers: {docs: {url: MARKER}}",
       "mcpServers: {docs: {url:https://MARKER.example}}",

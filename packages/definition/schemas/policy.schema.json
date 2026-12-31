@@ -51,6 +51,7 @@
     },
     "stages": {
       "type": "array",
+      "minItems": 9,
       "uniqueItems": true,
       "items": {
         "enum": [
@@ -65,7 +66,7 @@
           "cancelled"
         ]
       },
-      "description": "The board's stages, in order. CONTEXT.md defines each one."
+      "description": "All nine board stages, each once, in the order the board shows them. CONTEXT.md defines each one."
     }
   }
 }

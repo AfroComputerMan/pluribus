@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import Ajv, { type ErrorObject } from "ajv/dist/2020";
 import { parseDocument } from "yaml";
@@ -9,7 +9,7 @@ import { resolveConfig, type FactoryConfig, type Source, type Trigger } from "./
 export type Definition = ReturnType<typeof definition.parse>;
 export const sampleDefinition = join(import.meta.dir, "sample");
 const schemas = join(import.meta.dir, "schemas");
-const validator = new Ajv({ strict: false, allErrors: true });
+const validator = new Ajv({ strict: false, strictNumbers: true, allErrors: true });
 for (const file of readdirSync(schemas))
   if (file.endsWith(".schema.json"))
     validator.addSchema(JSON.parse(readFileSync(join(schemas, file), "utf8")), file);
@@ -36,9 +36,9 @@ export const formatError = ({ file, pointer, message }: LoadError) =>
 
 type Fail = (message: string, pointer?: string) => void;
 function withoutValues({ instancePath, keyword, message = "", params }: ErrorObject) {
-  const pointer = instancePath
+  const [pointer] = instancePath
     .replace(/(\/mcpServers\/[^/]+\/(?:env|headers))\/.*/s, "$1")
-    .replace(/\/[^/]*[=:@].*/s, "");
+    .match(/^(?:\/[\p{L}\p{N}_.-]+(?![^/]))*/u)!;
   const where = pointer === instancePath ? "" : "an entry ";
   const key = keyword === "additionalProperties" ? params.additionalProperty : "";
   return [where + message + (/^[\w.-]+$/.test(key) ? ": " + key : ""), pointer] as const;
@@ -58,8 +58,8 @@ function parseFile(dir: string, file: string, type: string, fail: Fail) {
   if (file.endsWith(".md")) {
     const block = /^---\n([\s\S]*?)^---[ \t]*$/m.exec(source);
     if (!block || block.index !== 0) return fail("expected YAML frontmatter between --- lines");
-    body = source.slice(block[0].length).trim();
-    if (type === "scorer" && !body) fail("missing rubric");
+    body = source.slice(block[0].length + 1);
+    if (type === "scorer" && !body.trim()) fail("missing rubric");
     yaml = block[1].trim() ? block[1] : "{}";
   }
   const doc = parseDocument(yaml, { prettyErrors: false, logLevel: "error" });
@@ -83,7 +83,7 @@ function parseFile(dir: string, file: string, type: string, fail: Fail) {
 function parse(dir: string) {
   const sources: Source[] = [];
   const errors: LoadError[] = [];
-  const isFolder = statSync(dir, { throwIfNoEntry: false })?.isDirectory();
+  const isFolder = existsSync(dir + "/.");
   const find = (pattern: string, type: string) => {
     if (type === "factory") return [pattern];
     if (!isFolder) return [];
@@ -92,7 +92,13 @@ function parse(dir: string) {
     return [...new Bun.Glob(pattern).scanSync({ cwd: dir, followSymlinks: false })].sort();
   };
   for (const [pattern, type] of Object.entries(types)) {
-    for (const file of find(pattern, type)) {
+    let files: string[] = [];
+    try {
+      files = find(pattern, type);
+    } catch {
+      errors.push({ file: pattern.split("*")[0], pointer: "", message: "cannot be read" });
+    }
+    for (const file of files) {
       const data = parseFile(dir, file, type, (message, pointer = "") => {
         errors.push({ file, pointer, message });
       });
@@ -103,7 +109,8 @@ function parse(dir: string) {
   const foremen = sources.filter(
     ({ type, data }) => type === "worker" && data.workerRole === "foreman",
   );
-  if (foremen.length !== 1 && !errors.some(({ file }) => file.startsWith("workers/")))
+  const unsure = !foremen.length && errors.some(({ file }) => file.startsWith("workers/"));
+  if (foremen.length !== 1 && !unsure)
     errors.push({ file: "workers/", pointer: "", message: "expected exactly one local foreman" });
   return { sources, errors };
 }
@@ -127,6 +134,7 @@ function read(dir: string) {
   const out = empty();
   for (const { type, file, data } of sources) {
     out.files.push(file);
+    if (type === "skill") continue;
     for (const scope of [data, data.workerDefaults, data.scorerDefaults]) {
       for (const [name, server] of Object.entries(scope?.mcpServers ?? {})) {
         if (!server || typeof server !== "object") continue;
