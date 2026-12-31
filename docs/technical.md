@@ -16,7 +16,7 @@ The GitHub adapter reads the configured checkout and any repositories added from
 bun packages/definition/bin/validate.ts <repo>
 ```
 
-exits 0 when every file is valid. Otherwise it exits 1 and prints one line per problem: the file, a JSON pointer and a message. It never prints a value from a file, so it is safe in a public CI log. Where a key could itself be a misplaced value, such as inside `env` or `headers` or a key with a space or a colon, the pointer stops one level up.
+exits 0 when every file is valid. Otherwise it exits 1 and prints one line per problem: the file, a JSON pointer and a message. It never prints a value from a file, so it is safe in a public CI log. A key can be a misplaced value, as in `env: {TOKEN=abc}`. So a key with no value after it, an alias as a key, and a key with anything but letters, digits, `_`, `.` and `-` are left out, and the pointer stops one level up.
 
 `loadConfig` returns the typed `FactoryConfig` or the same list of errors. A resource is named by its path. `FactoryConfig` holds prompts, server addresses and secret names, so it stays on the server. The web app gets the `Definition` from `loadDefinition`, which has none of them.
 
@@ -32,13 +32,13 @@ harness:
 **Inheritance.** Settings resolve from `workerDefaults` to the worker to the automation that targets it, or the foreman when it names no worker.
 
 - `secrets`, `mcpServers` and a worker's `hooks` replace the inherited value, also when empty. The hooks in `factory.yaml` are always added at the end.
-- `harness` merges field by field, so a new `type` keeps the inherited `model` and `auth` unless it sets its own. `auth: null` and `reasoningLevel: null` clear. `null` on any other field inherits.
+- `harness` merges field by field, so a new `type` keeps the inherited `model` and `auth` unless it sets its own. `auth: null` and `reasoningLevel: null` clear. `null` on any other field inherits, but `harness: {type: null}` or `{model: null}` alone is an error because it sets nothing.
 - `model` replaces an inherited `harness`, and `harness` replaces an inherited `model`.
 - An automation's `requiredRepos` are added to its worker's.
 - `secrets` and `mcpServers` at the top of `factory.yaml` are not inherited.
 - An automation with a `stage` has no settings of its own. Nor has one whose `worker` is not a local worker, which is not an error.
 
-Scorers, runners and webhooks come back as written. Shared components (`extends`, `imports/`, `settings/`) are validated and never resolved. Skills inside a worker's folder are not read.
+Scorers, runners and webhooks come back as written, so `scorerDefaults` is not applied to a scorer. Shared components (`extends`, `imports/`, `settings/`) are validated and never resolved. Skills inside a worker's folder are not read.
 
 **Policy.** `policy.yaml` is optional. When it is there, all six fields are required, so a forgotten gate is an error:
 

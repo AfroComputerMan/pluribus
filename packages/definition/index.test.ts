@@ -136,9 +136,12 @@ describe("inheritance", () => {
         "workerDefaults: {harness: {type: claude, model: big, reasoningLevel: high, auth: {source: apiKeySecret, secretName: KEY}}}",
       ),
       "workers/lead/worker.md": md("workerRole: foreman\nmodel: null"),
-      "workers/auth/worker.md": md("harness: {type: null, auth: {source: subscription}}"),
+      "workers/auth/worker.md": md(
+        "harness: {type: null, model: null, auth: {source: subscription}}",
+      ),
       "workers/type/worker.md": md("harness: {type: codex}"),
       "workers/clear/worker.md": md("harness: {reasoningLevel: null, auth: null}"),
+      "workers/quick/worker.md": md('harness: {reasoningLevel: ""}'),
       "workers/model/worker.md": md("model: small"),
       "automations/back/automation.md": md(`${trigger}\nworker: model\nharness: {type: omp}`),
     });
@@ -152,6 +155,7 @@ describe("inheritance", () => {
     expect(chosen("type")).toEqual([undefined, { ...inherited, auth, type: "codex" }]);
     expect(chosen("auth")).toEqual([undefined, { ...inherited, auth: { source: "subscription" } }]);
     expect(chosen("clear")).toEqual([undefined, { type: "claude", model: "big" }]);
+    expect(chosen("quick")).toEqual([undefined, { type: "claude", model: "big", auth }]);
     expect(chosen("model")).toEqual(["small", undefined]);
     expect(chosen("back")).toEqual([undefined, { type: "omp" }]);
   });
@@ -235,6 +239,7 @@ describe("sign-in on defaults, a worker and an automation", () => {
     ["{type: claude, auth: {source: environment}}", "/auth/source"],
     ["{type: claude, auth: {source: apiKeySecret}}", "/auth"],
     ["{type: claude, auth: {source: local, secretName: KEY}}", "/auth/secretName"],
+    ["{type: claude, auth: {source: subscription, secretName: KEY}}", "/auth/secretName"],
   ])("rejects %s", (harness, pointer) => {
     expect(signIn(harness)).toEqual([
       `factory.yaml /workerDefaults/harness${pointer}`,
@@ -434,11 +439,22 @@ describe("validate command", () => {
       "mcpServers: {docs: {command: run, env: {TOKEN=MARKER}}}",
       "mcpServers: {docs: {url: https://example.org, headers: {MARKER}}}",
       "mcpServers: {docs: {url: https://example.org, Bearer MARKER}}",
+      "harness: {type: omp, auth: {source: apiKeySecret, secretName, MARKER}}",
+      "secrets: [&key MARKER]\nharness: {type: omp, auth: {source: subscription, *key }}",
+      "secrets: [&key MARKER]\nmcpServers: {*key : {}}",
     ];
     const files = mistakes.map((yaml, i) => [`workers/w${i}/worker.md`, md(yaml, "MARKER")]);
     const { exitCode, output } = validate(repo(Object.fromEntries(files)));
     expect(exitCode).toBe(1);
     for (const [file] of files) expect(output).toContain(file);
     expect(output).not.toContain("MARKER");
+  });
+
+  test("points at a key that has a value of the wrong type", () => {
+    expect(
+      places({
+        "workers/builder/worker.md": md("mcpServers: {docs: {command: run, env: {PORT: 8080}}}"),
+      }),
+    ).toEqual(["workers/builder/worker.md /mcpServers/docs/env/PORT"]);
   });
 });

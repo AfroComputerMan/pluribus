@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import Ajv, { type ErrorObject } from "ajv/dist/2020";
-import { parseDocument } from "yaml";
+import { isAlias, isScalar, parseDocument, visit, type Document } from "yaml";
 import { definition } from "../protocol";
 import { resolveConfig, type FactoryConfig, type Source, type Trigger } from "./resolve";
 
@@ -35,13 +35,29 @@ export const formatError = ({ file, pointer, message }: LoadError) =>
   [file, pointer].filter(Boolean).join(" ") + ": " + message;
 
 type Fail = (message: string, pointer?: string) => void;
-function withoutValues({ instancePath, keyword, message = "", params }: ErrorObject) {
-  const [pointer] = instancePath
-    .replace(/(\/mcpServers\/[^/]+\/(?:env|headers))\/.*/s, "$1")
-    .match(/^(?:\/[\p{L}\p{N}_.-]+(?![^/]))*/u)!;
-  const where = pointer === instancePath ? "" : "an entry ";
-  const key = keyword === "additionalProperties" ? params.additionalProperty : "";
-  return [where + message + (/^[\w.-]+$/.test(key) ? ": " + key : ""), pointer] as const;
+function misplacedValues(doc: Document) {
+  const keys = new Set<string>();
+  visit(doc, {
+    Pair(_, { key, value }) {
+      const node = isAlias(key) ? key.resolve(doc) : key;
+      if (isScalar(node) && (node !== key || value === null)) keys.add(String(node.value));
+    },
+  });
+  return keys;
+}
+function withoutValues(
+  { instancePath, keyword, message = "", params }: ErrorObject,
+  misplaced: Set<string>,
+) {
+  const isSafe = (key: string) => /^[\p{L}\p{N}_.-]+$/u.test(key) && !misplaced.has(key);
+  const keys = instancePath.split("/").slice(1);
+  const unsafe = keys.findIndex((key) => !isSafe(key));
+  const pointer = keys.slice(0, unsafe < 0 ? undefined : unsafe).map((key) => "/" + key);
+  const unknown = keyword === "additionalProperties" ? params.additionalProperty : "";
+  return [
+    (unsafe < 0 ? "" : "an entry ") + message + (isSafe(unknown) ? ": " + unknown : ""),
+    pointer.join(""),
+  ] as const;
 }
 
 function parseFile(dir: string, file: string, type: string, fail: Fail) {
@@ -77,7 +93,9 @@ function parseFile(dir: string, file: string, type: string, fail: Fail) {
   }
   const validate = validator.getSchema(type + ".schema.json")!;
   if (validate(data)) return body === undefined ? data : { ...data, body };
-  for (const error of validate.errors!) if (error.keyword !== "if") fail(...withoutValues(error));
+  const misplaced = misplacedValues(doc);
+  for (const error of validate.errors!)
+    if (error.keyword !== "if") fail(...withoutValues(error, misplaced));
 }
 
 function parse(dir: string) {
