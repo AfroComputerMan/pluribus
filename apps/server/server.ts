@@ -5,6 +5,7 @@ import { designImages } from "./design";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { projects, resolveRepo } from "./projects";
+import { workItems } from "./work-item-store";
 import { factoryWrite } from "./factory-write";
 import { connectors } from "./connectors";
 import { grade } from "./grade";
@@ -64,6 +65,9 @@ function factoryScope(
   let integrations: Frame["integrations"];
   db.run("CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY,text TEXT)");
   const clients = new Set<Socket>();
+  const items = workItems(db, () => {
+    for (const c of clients) if (c.data.page.startsWith("board")) sync(c);
+  });
   db.run("CREATE TABLE IF NOT EXISTS grades(id TEXT PRIMARY KEY,data TEXT)");
   const recent = db.query<{ seq: number; data: string }, [string, number]>(
     "SELECT seq,data FROM events WHERE page=? AND seq>? ORDER BY seq LIMIT 101",
@@ -326,6 +330,7 @@ function factoryScope(
         factoryWrites: enabled(),
         sent: ws.data.sent,
         workspace,
+        workItems: page.startsWith("board") ? items.open() : undefined,
         tasks,
         questions,
         active,
@@ -710,7 +715,17 @@ function factoryScope(
           .length ?? 0,
     };
   }
-  return { publish, stale, summary, clients, notify, receive, board, ready: () => ready };
+  return {
+    publish,
+    stale,
+    summary,
+    clients,
+    notify,
+    receive,
+    board,
+    workItems: items,
+    ready: () => ready,
+  };
 }
 export function start(
   db: Database,
@@ -879,6 +894,7 @@ export function start(
   return {
     server,
     publish: main.publish,
+    workItems: main.workItems,
     stale: main.stale,
     refreshFactories: () => {
       for (const refresh of refreshers) void refresh();

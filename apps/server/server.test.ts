@@ -134,3 +134,45 @@ test("a revoked registration, stale draft and disabled factory actions cannot wr
     app.server.stop(true);
   }
 });
+
+test("a transition reaches paired board clients within one second and nobody else", async () => {
+  const app = start(new Database(), 0);
+  try {
+    app.publish(sample(0));
+    const url = app.server.url.origin;
+    const connect = (key: string, page: string) => {
+      const frames: Frame[] = [];
+      const ws: WebSocket = Reflect.construct(WebSocket, [
+        url.replace("http", "ws") + "/socket",
+        { headers: { Origin: url } },
+      ]);
+      ws.onopen = () => ws.send(JSON.stringify({ v: 1, key, page }));
+      ws.onmessage = (e) => frames.push(frame.parse(JSON.parse(String(e.data))));
+      return { ws, frames };
+    };
+    const until = async (done: () => boolean, start = Date.now()) => {
+      for (; !done(); await Bun.sleep(5))
+        if (Date.now() - start > 1000) throw Error("nothing within one second");
+    };
+    const board = connect(app.pair(), "board");
+    const runs = connect(app.pair(), "runs");
+    const stranger = connect("unpaired", "board");
+    const refused = new Promise((resolve) => (stranger.ws.onclose = (e) => resolve(e.code)));
+    expect(await refused).toBe(4401);
+    await until(() => board.frames.length > 0 && runs.frames.length > 0);
+    expect(board.frames[0].workItems).toEqual([]);
+
+    const item = app.workItems.add({ title: "Fix totals", kind: "fix", issue: null });
+    await until(() => board.frames.at(-1)?.workItems?.[0]?.stage === "inbox");
+    const by = { kind: "human" as const, name: "Sam" };
+    const before = Date.now();
+    app.workItems.apply(item, { type: "move", to: "ready", by }, { specRequiredFor: [] });
+    await until(() => board.frames.at(-1)?.workItems?.[0]?.stage === "ready", before);
+    app.publish(sample(1));
+    await until(() => runs.frames.length > 1);
+    expect(runs.frames.filter((f) => f.workItems)).toEqual([]);
+    expect(stranger.frames).toEqual([]);
+  } finally {
+    app.server.stop(true);
+  }
+});
