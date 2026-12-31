@@ -1,5 +1,8 @@
 import { formatError, loadConfig } from "../index";
 
+const yamlDebugVariables = ["LOG_STREAM", "LOG_TOKENS"];
+for (const name of yamlDebugVariables) delete process.env[name];
+
 const path = process.argv[2];
 if (path) {
   const { errors } = loadConfig(path);

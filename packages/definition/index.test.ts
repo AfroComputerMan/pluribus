@@ -407,12 +407,14 @@ describe("errors", () => {
 describe("validate command", () => {
   function validate(path: string) {
     const command = join(import.meta.dir, "bin/validate.ts");
-    const { exitCode, stdout, stderr } = Bun.spawnSync([process.execPath, command, path]);
+    const { exitCode, stdout, stderr } = Bun.spawnSync([process.execPath, command, path], {
+      env: { ...process.env, LOG_STREAM: "1", LOG_TOKENS: "1" },
+    });
     return { exitCode, output: `${stdout}${stderr}` };
   }
 
   test("exits 0 on the sample and 1 with file and pointer on a broken copy", () => {
-    expect(validate(sampleDefinition).exitCode).toBe(0);
+    expect(validate(sampleDefinition)).toEqual({ exitCode: 0, output: "" });
     const copy = temporaryDir();
     cpSync(sampleDefinition, copy, { recursive: true });
     writeFileSync(join(copy, "workers/builder/worker.md"), md("harness: {type: gemini}"));
