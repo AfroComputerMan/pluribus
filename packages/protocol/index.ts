@@ -1,7 +1,7 @@
 import { z } from "zod";
 export const repoName = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_][a-z0-9_.-]{0,99}$/i;
 const str = z.string();
-const web = str.url().regex(/^https:\/\//);
+export const web = str.url().regex(/^https:\/\//);
 const num = z.number().finite().optional();
 const entry = z.object({ name: str, description: str, detail: str, result: str.optional() });
 export const definition = z.object({
@@ -236,6 +236,7 @@ export const frame = cursor.extend({
   preview: str.regex(/^data:image\/webp;base64,/).optional(),
   token: str.optional(),
   workspace: workspace.optional(),
+  workItems: z.array(workItem).optional(),
   cards: z.array(run.extend({ status: z.enum(columns) })).optional(),
   active: z.array(z.object({ id: str, title: str, stage: str })).optional(),
   questions: z.array(z.object({ id: str, title: str })).optional(),

@@ -8,6 +8,33 @@ The GitHub adapter reads the configured checkout and any repositories added from
 
 [ADR 0008](adr/0008-installable-factory-client.md) governs this release.
 
+## Work items
+
+The server can hold the factory's own work items and move them by fixed rules. Nothing moves one yet: [ADR 0008](adr/0008-installable-factory-client.md) still holds, so the running factory plans, builds and merges.
+
+[`transition(item, event, policy)`](../apps/server/work-item.ts) does no I/O. It returns the changed item or a rejection with a reason.
+
+| From | To |
+|---|---|
+| `inbox` | `ready` |
+| `ready` | `triage`, `building` |
+| `triage` | `ready`, `spec`, `building` |
+| `spec` | `triage`, `building` |
+| `building` | `ready`, `ci-wait`, `review` |
+| `ci-wait` | `building`, `review` |
+| `review` | `building`, `ci-wait` |
+| any open stage | `cancelled` |
+| `building`, `ci-wait`, `review` | `done`, by the merge event only |
+
+- **Spec.** A kind listed in the policy's `specRequiredFor` enters `building` only with an approved spec. Only a person approves one, in the `spec` stage. Entering `spec` or `triage` again clears the approval.
+- **Done.** The merge event carries the URL of the merged PR. `done` and `cancelled` are final.
+- **Waiting on you** is a flag beside the stage. Finishing the item clears it.
+- **Who.** Every event names a `human`, an `agent` or the `system`. The function trusts that name, so the caller sets it from how the request came in, never from the message's own text.
+
+[The store](../apps/server/work-item-store.ts) adds two tables to each factory's database. `work_items` holds the current state and a `version`. `work_item_events` gets one row per accepted transition, in the same transaction, and is never trimmed. A caller passes the version it read. If the item has changed since, it gets a conflict, nothing is written, and it reads the item again before deciding.
+
+Board pages receive the open items in the optional `workItems` field of a frame, again on every change. The web app does not show them yet.
+
 ## Historical proposal, November 2026
 
 The remainder of this page preserves the earlier engine proposal for reference. Its tickets, planned interfaces and deployment assumptions do not describe this release.
