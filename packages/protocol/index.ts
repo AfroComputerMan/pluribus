@@ -128,6 +128,29 @@ const workspace = z.object({
   lastTask: id.optional(),
 });
 export type Workspace = z.infer<typeof workspace>;
+export const workItemStages = [
+  "inbox",
+  "ready",
+  "triage",
+  "spec",
+  "building",
+  "ci-wait",
+  "review",
+  "done",
+  "cancelled",
+] as const;
+export const workItemKinds = ["feature", "fix", "design", "retro", "factory", "task"] as const;
+export const workItem = named.extend({
+  kind: z.enum(workItemKinds),
+  issue: web.nullable(),
+  stage: z.enum(workItemStages),
+  waitingOnYou: z.boolean(),
+  specApprovedBy: str.nullable(),
+  pr: web.nullable(),
+  version: id,
+  updated: str,
+});
+export type WorkItem = z.infer<typeof workItem>;
 const work = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("move"),
