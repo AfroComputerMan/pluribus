@@ -122,6 +122,31 @@ once or set `CHROMIUM_PATH` to an existing Chromium executable. Then run
 `bun tests/factory-browser.ts`. It pairs both modes with isolated sample data,
 watches a run change and restarts each server while the page stays open.
 
+## Project layout
+
+The repository is moving to a Bun workspace of `apps/*` and `packages/*`. Rows
+marked *Legacy* belong to the Tauri desktop app, which stays until PLU-133.
+
+| Path | What's there |
+|------|--------------|
+| `apps/server/` | Bun server: owns SQLite, reads GitHub and T3 Code, answers the web app over one WebSocket |
+| `apps/web/` | Installable React web app for phone and desktop |
+| `packages/definition/` | Loader and JSON Schemas for factory definition files, and the Orchard sample |
+| `packages/protocol/` | Zod schemas for the messages between server and web app |
+| `bin/pluribus` | Launcher for the combined, server and client modes |
+| `deploy/` | systemd unit and restart script for [hosting](docs/hosting.md) |
+| `docs/adr/` | Architecture Decision Records |
+| `docs/plans/` | Design & implementation plans |
+| `src/` | *Legacy.* React 19 + TypeScript frontend (assistant-ui) |
+| `src/lib/providers/` | *Legacy.* Backend providers + model-driven registry (agent-sdk, codex, pi) |
+| `src/lib/orchestration/` | *Legacy.* Orchestrated adapter, agent registry, process manager, concurrency |
+| `src-tauri/` | *Legacy.* Rust (Tauri 2) backend |
+| `src-tauri/src/pi/` | *Legacy.* Pi RPC bridge: service, transport, Docker, clone, diff, commands |
+| `src-tauri/src/codex/` | *Legacy.* Codex backend bridge |
+| `src-tauri/migrations/` | *Legacy.* SQLite schema migrations (`pluribus.db`) |
+| `sidecar/agent-sdk-bridge/` | *Legacy.* Bun sidecar running `@anthropic-ai/claude-agent-sdk` |
+| `docker/sandbox-base/` | *Legacy.* `pi-base` sandbox image (Node + Pi) |
+
 ## Legacy desktop application
 
 The remaining sections describe the earlier Tauri application. Its build
@@ -202,22 +227,6 @@ docker build --target pi-base -t pluribus-pi-sandbox:base docker/sandbox-base
 ```
 
 `vitest` is installed (`bun run vitest`); there is a `tests/` directory.
-
-### Project layout
-
-| Path | What's there |
-|------|--------------|
-| `src/` | React 19 + TypeScript frontend (assistant-ui) |
-| `src/lib/providers/` | Backend providers + model-driven registry (agent-sdk, codex, pi) |
-| `src/lib/orchestration/` | Orchestrated adapter, agent registry, process manager, concurrency |
-| `src-tauri/` | Rust (Tauri 2) backend |
-| `src-tauri/src/pi/` | Pi RPC bridge: service, transport, Docker, clone, diff, commands |
-| `src-tauri/src/codex/` | Codex backend bridge |
-| `src-tauri/migrations/` | SQLite schema migrations (`pluribus.db`) |
-| `sidecar/agent-sdk-bridge/` | Bun sidecar running `@anthropic-ai/claude-agent-sdk` |
-| `docker/sandbox-base/` | `pi-base` sandbox image (Node + Pi) |
-| `docs/adr/` | Architecture Decision Records |
-| `docs/plans/` | Design & implementation plans |
 
 ## Documentation
 
