@@ -60,47 +60,72 @@ test("a command gets its input on stdin and is killed when its time is up", asyn
   expect(performance.now() - from).toBeLessThan(5000);
 });
 
-test("a worktree with an ignored file stays, and ignored folders do not hold it back", async () => {
+test("a worktree stays while a file in it is not in its last commit as it is", async () => {
   const [main, path] = [join(root, "main"), join(root, "tree")];
   const git = async (cwd: string, ...args: string[]) => {
     const who = ["-c", "user.name=Sam", "-c", "user.email=sam@example.org"];
     const cmd = ["git", "-C", cwd, ...who, "-c", "commit.gpgsign=false", ...args];
-    expect(await execute(cmd, AbortSignal.timeout(20000))).toMatchObject({ code: 0 });
+    const result = await execute(cmd, AbortSignal.timeout(20000));
+    expect(result).toMatchObject({ code: 0 });
+    return result.out;
   };
   await git(root, "init", "-q", main);
   await Bun.write(join(main, ".gitignore"), ".env\nnode_modules/\n");
   await Bun.write(join(main, "a.txt"), "a");
+  await Bun.write(join(main, "src/b.txt"), "b");
+  await Bun.write(join(main, "docs/c.txt"), "c");
   await git(main, "add", ".");
   await git(main, "commit", "-q", "-m", "start");
   await git(main, "update-ref", "refs/remotes/origin/dev", "HEAD");
   await git(main, "worktree", "add", "-q", path);
-  const dirty = "Its worktree has files that are not committed";
+  const kept = (file: string) => `Its worktree has ${file}, which is not committed as it is`;
 
   await git(path, "mv", "a.txt", "b.txt");
-  expect(await removeWorktree(path)).toBe(dirty);
+  expect(await removeWorktree(path)).toBe(kept("b.txt"));
   await git(path, "mv", "b.txt", "a.txt");
   await Bun.write(join(path, "a.txt"), "changed");
-  expect(await removeWorktree(path)).toBe(dirty);
+  expect(await removeWorktree(path)).toBe(kept("a.txt"));
   await git(path, "checkout", "-q", "a.txt");
+
+  await Bun.write(join(path, "a.txt"), "staged");
+  await git(path, "add", "a.txt");
+  await Bun.write(join(path, "a.txt"), "a");
+  const before = await git(path, "status", "--porcelain");
+  await expect(removeWorktree(path)).rejects.toThrow("modified or untracked");
+  expect(await git(path, "status", "--porcelain")).toBe(before);
+  await git(path, "reset", "-q", "--hard");
 
   for (const hide of ["assume-unchanged", "skip-worktree"]) {
     await git(path, "update-index", "--" + hide, "a.txt");
     await Bun.write(join(path, "a.txt"), "local edit");
-    expect(await removeWorktree(path)).toBe(
-      "Its worktree has files whose changes Git is told to hide",
-    );
+    expect(await removeWorktree(path)).toBe(kept("a.txt"));
     expect(await Bun.file(join(path, "a.txt")).text()).toBe("local edit");
     await git(path, "update-index", "--no-" + hide, "a.txt");
     await git(path, "checkout", "-q", "a.txt");
   }
 
+  await Bun.write(join(path, "new/c.txt"), "new");
+  expect(await removeWorktree(path)).toBe(kept("new/"));
+  rmSync(join(path, "new"), { recursive: true });
+
   await Bun.write(join(path, "node_modules/dep/index.js"), "");
   await Bun.write(join(path, "conf/.env"), "KEY=1");
-  expect(await removeWorktree(path)).toBe("Its worktree has the ignored file conf/.env");
+  expect(await removeWorktree(path)).toBe(kept("conf/.env"));
   expect(existsSync(join(path, "conf/.env"))).toBe(true);
   unlinkSync(join(path, "conf/.env"));
   expect(await removeWorktree(path)).toBeUndefined();
   expect(existsSync(path)).toBe(false);
+
+  const sparse = join(root, "sparse");
+  await git(main, "worktree", "add", "-q", sparse);
+  await git(sparse, "sparse-checkout", "set", "src");
+  expect(existsSync(join(sparse, "docs"))).toBe(false);
+  await git(sparse, "update-index", "--assume-unchanged", "src/b.txt");
+  await Bun.write(join(sparse, "src/b.txt"), "local edit");
+  expect(await removeWorktree(sparse)).toBe(kept("src/b.txt"));
+  await Bun.write(join(sparse, "src/b.txt"), "b");
+  expect(await removeWorktree(sparse)).toBeUndefined();
+  expect(existsSync(sparse)).toBe(false);
 });
 
 test("a stopped command takes its children with it and leaves nothing on the signal", async () => {

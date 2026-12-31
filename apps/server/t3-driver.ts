@@ -1,4 +1,4 @@
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
@@ -73,6 +73,7 @@ export function t3Driver(
     ms = { call: 60000, retry: 2000, poll: 4000, worktree: 30000 },
     fsType = readType,
     remote = "https://github.com/",
+    lock = new Database(join(data, "driver.lock")),
   } = {},
 ): Driver & { remove(run: RunRef): Promise<string | undefined> } {
   const runs = workItemRuns(db);
@@ -135,6 +136,12 @@ export function t3Driver(
       const flags = modelFlags(agent.harness, providers);
       await refuseFuse(clonePath(repos, repo), fsType);
       await refuseFuse(join(worktrees, basename(clonePath(repos, repo))), fsType);
+      try {
+        if (!lock.inTransaction) lock.run("BEGIN EXCLUSIVE");
+      } catch (cause) {
+        const taken = "Another server already starts agents from this data folder. Stop it first";
+        throw Error(taken, { cause });
+      }
       const held = runs.reserve({
         item,
         driver: "t3",
@@ -155,14 +162,9 @@ export function t3Driver(
         thread = JSON.parse(started).threadId;
         if (typeof thread !== "string") throw Error("T3 did not name the thread it started");
       }
-      if (runs.launched(held.id, thread))
-        log("driver.start", {
-          run: held.id,
-          item,
-          driver: "t3",
-          harness: agent.harness.type,
-          thread,
-        });
+      runs.launched(held.id, thread);
+      const harness = agent.harness.type;
+      log("driver.start", { run: held.id, item, driver: "t3", harness, thread });
       await waitForWorktree(runs.get(held.id) as RunRef).catch(() => {});
       row = runs.get(held.id);
     }

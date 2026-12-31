@@ -204,7 +204,8 @@ other entry stops a new run.
 Repositories are cloned over HTTPS into `repos` in the server's data folder, with
 the Git login of the user who runs the server. That folder and T3's worktree
 folder, `$T3CODE_HOME/worktrees` or `~/.t3/worktrees`, must be on a local disk.
-A different worktree folder set in T3's own settings is not checked.
+A different worktree folder set in T3's own settings is not checked. Only one
+server at a time can start agents from a data folder.
 
 The [restart script](../deploy/restart.sh) needs Linux procfs, Python 3 with
 pidfd support, Bash, flock, setsid, nohup, jq, curl, Bun and the Tailscale

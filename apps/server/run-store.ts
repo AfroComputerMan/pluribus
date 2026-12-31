@@ -35,16 +35,13 @@ export function workItemRuns(db: Database) {
       const now = Date.now();
       return (
         db.run(
-          "UPDATE work_item_runs SET agent=?, started=? WHERE id=? AND thread IS NULL AND (started IS NULL OR started<?)",
+          "UPDATE work_item_runs SET agent=?, started=? WHERE id=? AND (started IS NULL OR started<?)",
           [agent, new Date(now).toISOString(), id, new Date(now - lease).toISOString()],
         ).changes > 0
       );
     },
     launched(id: number, thread: string) {
-      return (
-        db.run("UPDATE work_item_runs SET thread=? WHERE id=? AND thread IS NULL", [thread, id])
-          .changes > 0
-      );
+      db.run("UPDATE work_item_runs SET thread=? WHERE id=?", [thread, id]);
     },
     known: (thread: string) =>
       db.query("SELECT 1 FROM work_item_runs WHERE thread=?").get(thread) !== null,

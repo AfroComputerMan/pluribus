@@ -95,6 +95,7 @@ function setup() {
     return says({ thread: state, messages: flag("--messages") === "0" ? [] : messages });
   }
 
+  let opened: Database | undefined;
   const t3 = {
     dir,
     worktrees,
@@ -103,7 +104,9 @@ function setup() {
     onCall: (_args: string[], _signal: AbortSignal): Answer | void | Promise<Answer> => {},
     hideWorktrees: false,
     launches: () => calls.filter(({ args }) => args.join(" ").startsWith("thread start")).length,
-    open(options: Parameters<typeof t3Driver>[2] = {}) {
+    open(options: Parameters<typeof t3Driver>[2] = {}, beside = false) {
+      if (!beside) opened?.close();
+      const lock = (opened = new Database(join(dir, "driver.lock")));
       const db = new Database(join(dir, "factory.sqlite"));
       db.run("PRAGMA synchronous=OFF");
       const driver = t3Driver(db, dir, {
@@ -112,6 +115,7 @@ function setup() {
         remote,
         fsType: async () => 0,
         ms: quick,
+        lock,
         run: async ([, ...args], signal, input) => {
           signal.throwIfAborted();
           calls.push({ args, input });
@@ -119,7 +123,7 @@ function setup() {
         },
         ...options,
       });
-      return { ...driver, db };
+      return { ...driver, db, lock };
     },
     answer,
   };
@@ -139,9 +143,15 @@ const request: RunRequest = {
 test("a run is found again after a restart instead of being started twice", async () => {
   const t3 = setup();
   const before = t3.open();
+  let rows: unknown[] = [];
+  t3.onCall = () => {
+    if (t3.calls.length === 1) rows = before.db.query("SELECT item FROM work_item_runs").all();
+  };
   const run = await before.start(request);
   before.db.close();
+  t3.onCall = () => {};
 
+  expect(rows).toEqual([{ item: 7 }]);
   expect(t3.launches()).toBe(1);
 
   t3.calls.length = 0;
@@ -250,51 +260,21 @@ test("a start that T3 answers without a thread is an error", async () => {
   await expect(t3.open().start(request)).rejects.toThrow("did not name the thread");
 });
 
-test("a second server on the same database waits for the launch of the first", async () => {
+test("only one server at a time starts runs from a data folder", async () => {
   const t3 = setup();
-  const [first, second] = [t3.open(), t3.open()];
-  const held = Promise.withResolvers<void>();
-  const reached = Promise.withResolvers<void>();
-  let rows: unknown[] = [];
-  t3.onCall = (args) => {
-    if (t3.calls.length === 1) rows = first.db.query("SELECT item FROM work_item_runs").all();
-    if (args[1] !== "start") return;
-    reached.resolve();
-    return held.promise.then(() => t3.answer(args, request.prompt));
-  };
-  const starting = first.start(request);
-  await reached.promise;
-  expect(rows).toEqual([{ item: 7 }]);
-  await expect(second.start(request)).rejects.toThrow("may still be starting");
-  held.resolve();
-  const run = await starting;
-  expect(run).toMatchObject({ thread: "mcp:1", ended: null });
+  const first = t3.open();
+  const run = await first.start(request);
+  const second = t3.open({ lock: undefined }, true);
+  const next = { ...request, workItem: { id: 8, title: "Next" } };
+  t3.calls.length = 0;
+  await expect(second.start(next)).rejects.toThrow(
+    "Another server already starts agents from this data folder. Stop it first",
+  );
+  expect(t3.calls).toEqual([]);
   expect(await second.start(request)).toEqual(run);
-  expect(t3.launches()).toBe(1);
-});
-
-test("two servers that find the thread of a cut off launch save and log it once", async () => {
-  const t3 = setup();
-  const crashed = t3.open();
-  t3.onCall = (args) => {
-    if (args[1] !== "start") return;
-    t3.answer(args, request.prompt);
-    throw Error("The server stopped");
-  };
-  await expect(crashed.start(request)).rejects.toThrow("stopped");
-
-  const both = Promise.withResolvers<void>();
-  let shows = 0;
-  t3.onCall = (args) => {
-    if (args[1] !== "show" || ++shows > 2) return;
-    if (shows === 2) both.resolve();
-    return both.promise.then(() => t3.answer(args));
-  };
-  const [a, b] = await Promise.all([t3.open().start(request), t3.open().start(request)]);
-  expect(a).toEqual(b);
-  expect(a).toMatchObject({ id: 1, thread: "mcp:1" });
-  expect(t3.threads).toHaveLength(1);
-  expect(logs().map(({ event }) => event)).toEqual(["driver.start"]);
+  expect(await second.status(run)).toBe("running");
+  first.lock.close();
+  expect((await second.start(next)).thread).toBe("mcp:2");
 });
 
 test("a launch that never reached T3 is made again after 90 seconds, on the same row", async () => {
@@ -472,23 +452,6 @@ test("one clone serves a repository however its name is written, and is fetched 
   expect(readdirSync(join(t3.dir, "repos"))).toEqual(["orchard"]);
 });
 
-test("two servers that clone a repository for the first time at once both start", async () => {
-  const t3 = setup();
-  const waiting: (() => void)[] = [];
-  const fsType = () =>
-    new Promise<number>((resolve) => {
-      waiting.push(() => resolve(0));
-      if (waiting.length === 2) for (const go of waiting.splice(0)) go();
-    });
-  const next = { ...request, workItem: { id: 8, title: "Next" } };
-  const runs = await Promise.all([
-    t3.open({ fsType }).start(request),
-    t3.open({ fsType }).start(next),
-  ]);
-  expect(runs.map(({ branch }) => branch)).toEqual(["plu/7-fix-totals", "plu/8-next"]);
-  expect(readdirSync(join(t3.dir, "repos/orchard"))).toEqual(["shop"]);
-});
-
 test("a worktree T3 names late is waited for, and picked up later when it takes too long", async () => {
   const t3 = setup();
   const driver = t3.open();
@@ -510,7 +473,7 @@ test("a worktree T3 names late is waited for, and picked up later when it takes 
   expect((await driver.start(next)).worktree).toBe(join(t3.worktrees, "mcp-2"));
 
   t3.onCall = (args) => (args[1] === "show" ? fails("Could not reach the server") : undefined);
-  const last = await driver.start({ ...request, workItem: { id: 9, title: "Last" } });
+  const last = await impatient.start({ ...request, workItem: { id: 9, title: "Last" } });
   expect(last).toMatchObject({ thread: "mcp:3", worktree: null });
 
   t3.hideWorktrees = true;
@@ -518,7 +481,7 @@ test("a worktree T3 names late is waited for, and picked up later when it takes 
     if (args[1] !== "show") return;
     Object.assign(t3.threads.at(-1)!, { status: "failed", activeRunId: null });
   };
-  const broken = await driver.start({ ...request, workItem: { id: 10, title: "Broken" } });
+  const broken = await t3.open().start({ ...request, workItem: { id: 10, title: "Broken" } });
   expect(broken).toMatchObject({ thread: "mcp:4", worktree: null });
 });
 

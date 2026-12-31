@@ -14,10 +14,6 @@ test("the database keeps an item to one run that has not ended", () => {
   const second = "INSERT INTO work_item_runs(item) VALUES(1)";
   expect(() => db.run(second)).toThrow("UNIQUE");
   runs.reserve({ ...run, item: 2 });
-  expect(runs.launching(1, "engineer")).toBe(true);
-  runs.launched(1, "mcp:1");
-  db.run("UPDATE work_item_runs SET started='2026-01-01'");
-  expect(runs.launching(1, "engineer")).toBe(false);
   runs.end(first.id);
   expect(runs.reserve(run).id).toBe(3);
   runs.end(3);
