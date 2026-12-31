@@ -11,10 +11,10 @@ case "${1:-}" in ''|ensure) ;; *) fail "Usage: restart.sh [ensure]" ;; esac
 exec 9>"$state/restart.lock"
 flock -n 9 || fail "Another restart is in progress."
 
-unset PORT CLIENT_ORIGIN FACTORY_PATH DEFINITION_PATH CONNECTOR_DIR SERVER_URL GITHUB_APP_REPOSITORY FACTORY_WRITES
+unset PORT CLIENT_ORIGIN FACTORY_PATH DEFINITION_PATH CONNECTOR_DIR SERVER_URL GITHUB_APP_REPOSITORY FACTORY_WRITES T3_PROVIDERS
 while IFS='=' read -r key value || [[ -n "$key" ]]; do
   case "$key" in
-    PORT|CLIENT_ORIGIN|FACTORY_PATH|DEFINITION_PATH|CONNECTOR_DIR|GITHUB_APP_REPOSITORY|FACTORY_WRITES) export "$key=$value" ;;
+    PORT|CLIENT_ORIGIN|FACTORY_PATH|DEFINITION_PATH|CONNECTOR_DIR|GITHUB_APP_REPOSITORY|FACTORY_WRITES|T3_PROVIDERS) export "$key=$value" ;;
     ''|'#'*) ;;
     *) fail "Unexpected setting in service.env." ;;
   esac

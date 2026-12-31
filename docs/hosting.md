@@ -195,6 +195,15 @@ Send answer and Create issue actions. Keep it unset for a read-only factory.
 A queued issue can start an agent. The existing factory bot login must
 be valid. Pluribus does not renew that login.
 
+The server does not start agents yet. When it does, it runs them as T3 Code
+threads. `T3_PROVIDERS` in the same file names the T3 provider instance for each
+`harness.type`, as in `T3_PROVIDERS=claude=<instance>,omp=<instance>`. Without it
+`claude` uses `claudeAgent`, `codex` uses `codex`, and `omp` is refused.
+Repositories are cloned over HTTPS into `repos` in the server's data folder, with
+the Git login of the user who runs the server. That folder and T3's worktree
+folder, `$T3CODE_HOME/worktrees` or `~/.t3/worktrees`, must be on a local disk.
+A different worktree folder set in T3's own settings is not checked.
+
 The [restart script](../deploy/restart.sh) needs Linux procfs, Python 3 with
 pidfd support, Bash, flock, setsid, nohup, jq, curl, Bun and the Tailscale
 binaries. It reuses the dedicated daemon or starts it from saved state if

@@ -35,6 +35,27 @@ The server can hold the factory's own work items and move them by fixed rules. N
 
 Board pages receive the open items in the optional `workItems` field of a frame, again on every change. The web app does not show them yet.
 
+## Runs
+
+A run is one agent at work on one work item. Nothing starts one yet: [ADR 0008](adr/0008-installable-factory-client.md) still holds, and the scheduler will be the caller.
+
+[`Driver`](../apps/server/driver.ts) is the seam between the two: `start`, `send`, `stop`, `status`, `events`, and `capabilities`, which a caller checks before it offers something. [The T3 driver](../apps/server/t3-driver.ts) is the only one. It runs the `t3` command line, which needs no login of its own, and it cannot interrupt a turn, so `capabilities.stop` is false. Prompts and messages go over stdin, because other users of the machine can read arguments.
+
+| `status` | When |
+|---|---|
+| `running` | The thread is preparing, queued, starting, running or waiting, or has an active run or a background task |
+| `settled` | The thread is idle, or its last run completed, failed or was cancelled, interrupted or rolled back |
+| `dead` | T3 says the thread is no longer available. This ends the run |
+
+When T3 does not answer within 60 seconds, or answers something else, `status` throws. It never says `dead` then, because the caller would start a second agent beside a live one.
+
+- **Kept runs.** [`work_item_runs`](../apps/server/run-store.ts) holds one row per run, and the database allows one run per item that has not ended. The row is written before T3 is called. After a restart, `start` returns the run it finds. If the row has no thread, the driver looks for it in T3 by title, start time and branch, and starts a new one only when T3 answered and it is not there.
+- **Events.** `events` reads the thread every four seconds and brings each message once. T3 shows a reply while it is being written, so the last reply of an active run comes when the next message arrives or the run stops.
+- **Clones.** [One clone per repository](../apps/server/worktrees.ts) in `<data>/repos/<owner>/<repo>`, in lower case, fetched before every start. T3 makes the worktree from it, on the branch `plu/<item>-<slug>`.
+- **Removal.** `remove` takes the worktree away when the run is over. A worktree with uncommitted files, or with a commit that was never pushed, stays, and the reason comes back. The branch stays in the clone. T3 refuses a branch that exists, so an item whose run died needs a decision about that branch before it can start again.
+- **No FUSE.** `start` refuses when the clones or T3's worktrees would be on a FUSE share.
+- **Log.** One JSON line each for `driver.start` (run, item, driver, harness, thread) and `driver.dead` (run, cause).
+
 ## Historical proposal, November 2026
 
 The remainder of this page preserves the earlier engine proposal for reference. Its tickets, planned interfaces and deployment assumptions do not describe this release.
