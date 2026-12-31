@@ -79,12 +79,7 @@ function parseFile(dir: string, file: string, type: string, fail: Fail) {
   const problems = [...doc.errors, ...doc.warnings];
   for (const { pos, code } of problems) fail(line(pos[0]) + code);
   if (problems.length) return;
-  let data;
-  try {
-    data = doc.toJS({ maxAliasCount: 50 });
-  } catch {
-    return fail("an alias has no anchor or expands too far");
-  }
+  const data = doc.toJS({ maxAliasCount: 50 });
   const validate = validator.getSchema(type + ".schema.json")!;
   if (validate(data)) return body === undefined ? data : { ...data, body };
   for (const error of validate.errors!) {
@@ -114,11 +109,14 @@ function parse(dir: string) {
       errors.push({ file: pattern.split("*")[0], pointer: "", message: "cannot be read" });
     }
     for (const file of files) {
-      const data = parseFile(dir, file, type, (message, pointer = "") => {
-        errors.push({ file, pointer, message });
-      });
+      const fail: Fail = (message, pointer = "") => void errors.push({ file, pointer, message });
       const name = file.endsWith(".md") ? basename(dirname(file)) : basename(file, ".yaml");
-      if (data) sources.push({ type, file, name, data });
+      try {
+        const data = parseFile(dir, file, type, fail);
+        if (data) sources.push({ type, file, name, data });
+      } catch {
+        fail("cannot be checked, look for a broken alias or a key such as valueOf");
+      }
     }
   }
   const foremen = sources.filter(

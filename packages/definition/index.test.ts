@@ -443,12 +443,19 @@ describe("validate command", () => {
       "secrets: [&key MARKER]\nharness: {type: omp, auth: {source: subscription, *key }}",
       "harness:\n  type: omp\n  auth:\n    source: apiKeySecret\n    secretName:\n    MARKER:",
       "secrets: [&key MARKER]\nmcpServers: {*key : {}}",
+      "x-key: &key mcpServers\n*key : [&s {command: run, env: {MARKER}}]\nmcpServers: {0: *s }",
+      "spawnableBy: [{first: 1}, {valueOf: MARKER}]",
     ];
     const files = mistakes.map((yaml, i) => [`workers/w${i}/worker.md`, md(yaml, "MARKER")]);
     const { exitCode, output } = validate(repo(Object.fromEntries(files)));
     expect(exitCode).toBe(1);
-    for (const [file] of files) expect(output).toContain(file);
     expect(output).not.toContain("MARKER");
+    for (const [file, text] of files) {
+      expect(output).toContain(file);
+      const { warning } = loadDefinition(repo({ [file]: text }), new Database());
+      expect(warning).toContain(file);
+      expect(warning).not.toContain("MARKER");
+    }
   });
 
   test("gives the line of a problem, however its keys are written", () => {
