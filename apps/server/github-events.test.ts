@@ -112,13 +112,23 @@ const pull = {
 
 test("each GitHub event becomes its change, and everything else is stored without one", () => {
   const labels = ["ready-for-agent", "agent-working"];
-  const read = { kind: "labels", number: 5, title: issue.title, labels, at };
+  const read = {
+    kind: "labels",
+    number: 5,
+    title: issue.title,
+    labels,
+    at,
+    touched: false,
+    reopened: false,
+    started: 0,
+  };
   const label = { name: "agent-working" };
   const closed = { ...issue, state: "closed" };
   const none = { kind: "none", reason: expect.any(String) };
   const cases: [string, string, object, object][] = [
-    ["issues", "labeled", { issue, label }, { ...read, added: "agent-working", reopened: false }],
-    ["issues", "unlabeled", { issue, label }, { ...read, reopened: false }],
+    ["issues", "labeled", { issue, label }, { ...read, touched: true, started: at }],
+    ["issues", "labeled", { issue, label: { name: "bug" } }, read],
+    ["issues", "unlabeled", { issue, label }, { ...read, touched: true }],
     ["issues", "labeled", { issue: { ...issue, labels: [{ name: "bug" }] }, label }, none],
     ["issues", "unlabeled", { issue: { ...issue, labels: [] }, label }, none],
     ["issues", "labeled", { issue: closed, label }, none],
@@ -136,12 +146,12 @@ test("each GitHub event becomes its change, and everything else is stored withou
     ],
     ["issues", "closed", { issue: { ...closed, state_reason: "completed" } }, none],
     ["issues", "closed", { issue: closed }, none],
-    ["issues", "reopened", { issue }, { ...read, reopened: true }],
+    ["issues", "reopened", { issue }, { ...read, touched: true, reopened: true, started: at }],
     [
       "issues",
       "reopened",
       { issue: { ...issue, labels: [] } },
-      { ...read, labels: [], reopened: true },
+      { ...read, labels: [], touched: true, reopened: true, started: at },
     ],
     ["issues", "opened", { issue }, none],
     ["pull_request", "closed", { pull_request: pull }, { kind: "merge", issues: [5, 8], pr, at }],

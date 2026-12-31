@@ -47,7 +47,7 @@ Board pages receive the open items in the optional `workItems` field of a frame,
 | Over 256 KB | 413 |
 | `X-Hub-Signature-256` missing or wrong, or no secret saved | 401 |
 | No delivery id, or a body that can't be read | 400 |
-| Repository is no factory added from Home | 202, stored as rejected |
+| Repository is no factory added from Home, or belongs to the main factory | 202, stored as rejected |
 | Delivery accepted before | 202, stored as duplicate |
 | Anything else | 202, applied and stored as accepted |
 
@@ -63,9 +63,9 @@ An accepted delivery and the moves it causes are one transaction. If they fail, 
 | `ci-wait` | `agent-working`, `ci-wait` |
 | any open stage, waiting on you | `needs-info`, or `ready-for-human` when that is already there |
 
-- **From GitHub.** A label moves the item, and the item is added when it is new. Closing an issue as not planned or duplicate cancels it. A merged PR finishes the items of the issues that its `issue-<N>-…` branch or a closing word names. Reopening the issue, or putting a new factory label on it, brings a finished item back.
-- **To GitHub.** A move made in Pluribus changes the labels, only in the repositories named in `GITHUB_LABEL_REPOS`. The App's own events are stored and ignored, so nothing echoes.
-- **Reconcile.** At start and every hour the connector reads every open issue with a factory label and every issue whose item is still open. `work_item_labels` holds the labels both sides last agreed on, so a repair goes toward the side that changed. When both did, GitHub wins.
+- **From GitHub.** A label moves the item, and the item is added when it is new. Closing an issue as not planned or duplicate cancels it, also after a merge. A merged PR finishes the items of the issues that its `issue-<N>-…` branch or a closing word names. Reopening an issue starts its item over, and a new factory label brings a finished item back.
+- **To GitHub.** A move made in Pluribus changes the labels, only in the repositories named in `GITHUB_LABEL_REPOS`. The App's own events are stored and ignored, so nothing echoes. Labels a person set stay as they are until the item's next move.
+- **Reconcile.** At start and every hour the connector reads every open issue with a factory label and every issue whose item is still open, and the 100 merged PRs updated last. It repairs what a lost delivery missed, and finds the merges the App made itself. An issue closed as completed ends as done when a merged PR names it, else as cancelled. `work_item_labels` holds the labels GitHub had when last read and the item version they stand for, so a repair goes toward the side that changed. When both did, GitHub wins.
 
 ## Historical proposal, November 2026
 

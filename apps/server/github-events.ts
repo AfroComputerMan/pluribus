@@ -11,8 +11,9 @@ export type Change =
       title: string;
       labels: string[];
       at: number;
-      added?: string;
-      reopened?: boolean;
+      touched: boolean;
+      reopened: boolean;
+      started: number;
     }
   | { kind: "cancel"; number: number; at: number }
   | { kind: "merge"; issues: number[]; pr: string; at: number }
@@ -135,16 +136,10 @@ export function changeFrom(
     const reopened = action === "reopened";
     if (issue.state !== "open") return none("the issue is closed");
     if (!labels.length && !reopened) return none("no factory label");
-    const added = action === "labeled" ? label?.name : undefined;
-    return {
-      kind: "labels",
-      number,
-      title,
-      labels,
-      at: Date.parse(issue.updated_at),
-      added,
-      reopened,
-    };
+    const at = Date.parse(issue.updated_at);
+    const touched = reopened || factoryLabels.includes(label?.name ?? "");
+    const started = touched && action !== "unlabeled" ? at : 0;
+    return { kind: "labels", number, title, labels, at, touched, reopened, started };
   }
   if (event === "pull_request" && action === "closed") {
     const { html_url, merged_at, body, head } = pullEvent.parse(payload).pull_request;

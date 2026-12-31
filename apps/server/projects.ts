@@ -83,6 +83,7 @@ export function projects(
   let repositories: string[] = [];
   let connected = new Map<string, Installation>();
   let protectedRepos: string[] = [];
+  let leftOut = new Set<number>();
   let loading = false,
     warning: string | undefined;
   const list = () =>
@@ -204,7 +205,7 @@ export function projects(
     };
   }
   async function refresh() {
-    if (loading) return;
+    if (loading) return false;
     loading = true;
 
     warning = undefined;
@@ -223,6 +224,7 @@ export function projects(
         const auth = createAppAuth(app);
         const jwt = await auth({ type: "app" });
         const next = new Map<string, Installation>();
+        const refused = new Set<number>();
         for (let page = 1; ; page++) {
           const installs = await github("/app/installations?per_page=100&page=" + page, jwt.token);
           for (const installation of installs) {
@@ -249,7 +251,14 @@ export function projects(
                   !r.archived
                 ) {
                   const target = repository ?? r.full_name;
-                  await checkTarget(protectedRepos, target, r.id);
+                  try {
+                    await checkTarget(protectedRepos, target, r.id);
+                  } catch (error) {
+                    if (repository || (error as Error).message !== "Read-only repository")
+                      throw error;
+                    refused.add(r.id);
+                    continue;
+                  }
                   next.set(target, { installation: installation.id, id: r.id });
                 }
               if (repositories.length < 100) break;
@@ -258,6 +267,7 @@ export function projects(
           if (installs.length < 100) break;
         }
         connected = next;
+        leftOut = refused;
         if (
           repository &&
           permitted(repository) &&
@@ -265,9 +275,11 @@ export function projects(
         )
           db.run("INSERT OR IGNORE INTO projects(name,repo) VALUES(?,?)", [repository, repository]);
       }
+      return true;
     } catch {
       connected.clear();
       warning = "Unable to verify GitHub repositories. Issue publishing is disabled.";
+      return false;
     } finally {
       loading = false;
     }
@@ -481,6 +493,11 @@ export function projects(
     callback,
     installed: (id: number) => installed(id)?.[0],
     connect,
+    readOnly: (id: number, names: string[]) =>
+      leftOut.has(id) ||
+      protectedRepos.some((repo) =>
+        names.some((name) => name.toLowerCase() === repo.toLowerCase()),
+      ),
     login: () => app && app.slug + "[bot]",
     webhookSecret: () => process.env.GITHUB_WEBHOOK_SECRET || app?.webhookSecret,
     protect(repos: string[]) {

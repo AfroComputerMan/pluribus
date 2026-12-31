@@ -27,7 +27,11 @@ const clock = (seconds: number) => new Date(morning + seconds * 1000).toISOStrin
 
 let undo: (() => void)[];
 let logs: string[];
-const repositories: Record<string, number> = { "orchard/shop": 77, "orchard/main": 1 };
+const repositories: Record<string, number> = {
+  "orchard/shop": 77,
+  "orchard/main": 1,
+  "orchard/barn": 88,
+};
 beforeEach(() => {
   logs = [];
   const line = spyOn(console, "log").mockImplementation((text) => void logs.push(text));
@@ -246,8 +250,19 @@ type Issue = {
   stateReason: string | null;
   labels: string[];
   updated: number;
-  pulls: { merged: boolean; body?: string; branch?: string; repo?: string; linked?: boolean }[];
+  pulls: Pull[];
+  events: { at: number; by: string | null; label?: string }[];
 };
+type Pull = {
+  merged: boolean;
+  at?: number;
+  body?: string;
+  branch?: string;
+  repo?: string;
+  linked?: boolean;
+};
+const barn = { id: 88, full_name: "orchard/barn" };
+const stamp = (seconds: number) => clock(seconds).replace(".000", "");
 function withApp() {
   const db = new Database();
   db.run("CREATE TABLE github_app(id INTEGER PRIMARY KEY,settings TEXT)");
@@ -264,60 +279,80 @@ function fakeGithub() {
   let seconds = 100;
   let onWrite = async (_number: number, _action: string, _label: string) => {};
   let onRead = async () => {};
-  const node = ([number, issue]: [number, Issue]) => ({
-    number,
-    title: issue.title,
-    state: issue.state,
-    stateReason: issue.stateReason,
-    updatedAt: clock(issue.updated).replace(".000", ""),
-    labels: { nodes: issue.labels.map((name) => ({ name })) },
-  });
-  const pull = (p: Issue["pulls"][number], i: number) => ({
+  const installations = [{ id: 9, repositories: [shop] }];
+  const pull = (p: Pull, i: number) => ({
     url: "https://github.com/orchard/shop/pull/" + (i + 1),
-    merged: p.merged,
+    mergedAt: p.merged ? stamp(p.at ?? 50) : null,
     headRefName: p.branch ?? "tidy",
     body: p.body ?? "",
-    repository: { nameWithOwner: p.repo ?? "orchard/shop" },
   });
-  async function answer(path: string, method: string, body: Record<string, any>) {
-    if (path.startsWith("/app/installations?"))
-      return [{ id: 9, account: { login: "orchard" }, permissions: { issues: "write" } }];
-    if (path === "/app/installations/9/access_tokens") {
-      granted = body.permissions ?? {};
-      return { token: "made-up token" };
+  const node = ([number, issue]: [number, Issue]) => {
+    const pulls = granted.pull_requests ? issue.pulls : [];
+    return {
+      number,
+      title: issue.title,
+      state: issue.state,
+      stateReason: issue.stateReason,
+      updatedAt: stamp(issue.updated),
+      labels: { nodes: issue.labels.map((name) => ({ name })) },
+      closedByPullRequestsReferences: { nodes: pulls.map(pull).filter((_, i) => pulls[i]!.linked) },
+      timelineItems: {
+        nodes: issue.events.map(({ at, by, label }) => ({
+          createdAt: stamp(at),
+          actor: by ? { login: by } : null,
+          label: label ? { name: label } : undefined,
+        })),
+      },
+    };
+  };
+  function query(body: Record<string, any>) {
+    const { owner, name, number, after } = body.variables;
+    const merged = body.query.includes("pullRequests(");
+    calls.push(number ? "read " + number : merged ? "merged" : "page " + (after ?? 0));
+    const errors = failing.has("read " + number) ? [{ type: "NOT_FOUND" }] : undefined;
+    const databaseId = failing.has("same repository") ? 78 : repositories[owner + "/" + name];
+    if (number) {
+      const issue = node([number, issues.get(number)!]);
+      return { data: { repository: { databaseId, issue } }, errors };
     }
-    if (path.startsWith("/installation/repositories"))
-      return { repositories: [{ ...shop, has_issues: true, archived: false }] };
-    if (path === "/graphql") {
-      const { number, after } = body.variables;
-      calls.push(number ? "read " + number : "page " + (after ?? 0));
-      await onRead();
-      const errors = failing.has("read " + number) ? [{ type: "NOT_FOUND" }] : undefined;
-      const databaseId = failing.has("same repository") ? 78 : shop.id;
-      if (number) {
-        const pulls = granted.pull_requests ? issues.get(number)!.pulls : [];
-        const all = pulls.map(pull);
-        const issue = {
-          ...node([number, issues.get(number)!]),
-          closedByPullRequestsReferences: { nodes: all.filter((_, i) => pulls[i]!.linked) },
-          timelineItems: {
-            nodes: [
-              { source: {} },
-              { source: null },
-              ...all.filter((_, i) => !pulls[i]!.linked).map((source) => ({ source })),
-            ],
-          },
-        };
-        return { data: { repository: { databaseId, issue } }, errors };
-      }
-      const from = Number(after ?? 0);
-      const open = [...issues].filter(
-        ([, issue]) =>
-          issue.state === "OPEN" && issue.labels.some((name) => /agent|wait|info|human/.test(name)),
+    if (merged) {
+      const nodes = [...issues.values()].flatMap((issue) =>
+        issue.pulls
+          .map(pull)
+          .filter(
+            (p, i) => p.mergedAt && (issue.pulls[i]!.repo ?? "orchard/shop") === "orchard/shop",
+          ),
       );
-      const pageInfo = { hasNextPage: open.length > from + 100, endCursor: String(from + 100) };
-      const page = { nodes: open.slice(from, from + 100).map(node), pageInfo };
-      return { data: { repository: { databaseId, issues: page } } };
+      return { data: { repository: { databaseId, pullRequests: { nodes } } } };
+    }
+    const from = Number(after ?? 0);
+    const open = [...issues].filter(
+      ([, issue]) =>
+        issue.state === "OPEN" && issue.labels.some((name) => /agent|wait|info|human/.test(name)),
+    );
+    const pageInfo = { hasNextPage: open.length > from + 100, endCursor: String(from + 100) };
+    const page = { nodes: open.slice(from, from + 100).map(node), pageInfo };
+    return { data: { repository: { databaseId, issues: page } } };
+  }
+  async function answer(path: string, method: string, body: Record<string, any>, token: string) {
+    if (path.startsWith("/app/installations?")) {
+      if (failing.has("installations")) return;
+      const permissions = { issues: "write" };
+      return installations.map(({ id }) => ({ id, account: { login: "orchard" }, permissions }));
+    }
+    const [, installation] = path.match(/^\/app\/installations\/(\d+)\/access_tokens$/) ?? [];
+    if (installation) {
+      if (body.permissions) granted = body.permissions;
+      return { token: "made-up token " + installation };
+    }
+    if (path.startsWith("/installation/repositories")) {
+      const own = installations.find(({ id }) => token.endsWith(" " + id))!.repositories;
+      return { repositories: own.map((r) => ({ ...r, has_issues: true, archived: false })) };
+    }
+    if (path === "/graphql") {
+      const found = query(body);
+      await onRead();
+      return found;
     }
     const [, number, name] =
       path.match(/^\/repos\/orchard\/shop\/issues\/(\d+)\/labels(?:\/(.+))?$/) ?? [];
@@ -330,6 +365,7 @@ function fakeGithub() {
     if (method === "POST")
       for (const label of body.labels) {
         issue.labels.push(label);
+        issue.events.push({ at: issue.updated, by: "pluribus-factory", label });
         await onWrite(Number(number), "labeled", label);
       }
     else {
@@ -348,7 +384,8 @@ function fakeGithub() {
     if (url.hostname === "127.0.0.1") return real(request);
     if (url.origin !== "https://api.github.com") throw Error("Unexpected request to " + url);
     const body = request.method === "POST" ? await request.json().catch(() => ({})) : {};
-    const result = await answer(url.pathname + url.search, request.method, body);
+    const token = request.headers.get("authorization") ?? "";
+    const result = await answer(url.pathname + url.search, request.method, body, token);
     return Response.json(result ?? {}, { status: result ? 200 : 502 });
   }) as typeof fetch);
   undo.unshift(() => fetched.mockRestore());
@@ -356,6 +393,7 @@ function fakeGithub() {
     issues,
     calls,
     failing,
+    installations,
     set onWrite(run: typeof onWrite) {
       onWrite = run;
     },
@@ -364,10 +402,15 @@ function fakeGithub() {
     },
     issue(number: number, labels: string[], changes: Partial<Issue> = {}) {
       const base = { title: "Fix totals", state: "OPEN", stateReason: null, updated: 0, pulls: [] };
-      issues.set(number, { ...base, labels, ...changes });
+      issues.set(number, { ...base, events: [], labels, ...changes });
     },
-    person(number: number, change: Partial<Issue>) {
-      Object.assign(issues.get(number)!, change, { updated: seconds++ });
+    person(number: number, change: Partial<Issue>, at = seconds++) {
+      const issue = issues.get(number)!;
+      const by = "sam";
+      if (change.state === "OPEN" && issue.state === "CLOSED") issue.events.push({ at, by });
+      for (const label of change.labels ?? [])
+        if (!issue.labels.includes(label)) issue.events.push({ at, by, label });
+      Object.assign(issue, change, { updated: at });
     },
   };
 }
@@ -400,6 +443,9 @@ function setup({ labelRepos = "orchard/shop", old }: { labelRepos?: string; old?
         await Bun.sleep(0);
         await (seen = work);
       } while (seen !== work);
+    },
+    async until(check: () => boolean) {
+      for (let i = 0; i < 500 && !check(); i++) await Bun.sleep(2);
     },
     async reconcile() {
       setSystemTime(Date.now() + 3600001);
@@ -461,8 +507,9 @@ test("a forged delivery that used an id first, and a repository without a factor
     { id: "one", result: "accepted", payload: JSON.stringify(queued) },
   ]);
   expect((await deliver(send, "", queued)).status).toBe(400);
-  const broken = { method: "POST", body: "{", headers: { "X-Hub-Signature-256": sign("{") } };
-  expect((await send(broken)).status).toBe(400);
+  const headers = { "X-GitHub-Delivery": "two", "X-Hub-Signature-256": sign("{") };
+  expect((await send({ method: "POST", body: "{", headers })).status).toBe(400);
+  expect(deliveries(hub.main).at(-1)).toMatchObject({ id: "two", reason: "unreadable payload" });
 });
 
 test("a delivery is accepted together with its move or not at all, so it can be sent again", async () => {
@@ -514,6 +561,7 @@ test("an item follows its issue from label to label, close, reopening and merge"
   const labels = (label: string, names: string[], at: number) =>
     walk(issueEvent(names.includes(label) ? "labeled" : "unlabeled", names, label, { at }));
   expect(await walk(issueEvent("labeled", ["bug"], "bug"))).toBeUndefined();
+  expect(await walk(issueEvent("reopened", [], undefined))).toBeUndefined();
   expect(await labels("agent-working", ["bug", "agent-working"], 1)).toBe("building");
   expect(hub.history().map((row) => row.toStage)).toEqual(["ready", "building"]);
   expect(await labels("ci-wait", ["agent-working", "ci-wait"], 2)).toBe("ci-wait");
@@ -545,11 +593,12 @@ test("an item follows its issue from label to label, close, reopening and merge"
     actor: "agent",
     name: "other-factory[bot]",
   });
-  expect(await walk(merged, "pull_request")).toBe("done");
+  const release = { ...merged, pull_request: { ...pull, merged_at: clock(12.5) } };
+  expect(await walk(release, "pull_request")).toBe("done");
   expect(await labels("ci-wait", ["agent-working", "ci-wait"], 11)).toBe("done");
-  expect(await labels("ci-wait", ["agent-working"], 12)).toBe("done");
-  expect(await labels("bug", ["bug", "agent-working"], 12)).toBe("done");
-  expect(await labels("ready-for-agent", ["ready-for-agent"], 13)).toBe("ready");
+  expect(await labels("ci-wait", ["agent-working"], 13)).toBe("done");
+  expect(await labels("bug", ["bug", "agent-working"], 13)).toBe("done");
+  expect(await labels("ready-for-agent", ["ready-for-agent"], 14)).toBe("ready");
   expect(hub.items.open()).toMatchObject([{ pr: null, specApprovedBy: null }]);
   await hub.event(
     { ...merged, pull_request: { ...pull, head: { ref: "issue-6-x" } } },
@@ -616,20 +665,26 @@ test("a delivery that arrives late does not move the item back", async () => {
 
 test("what the reconcile read is newer than a delivery from before it", async () => {
   const hub = await setup({ labelRepos: "" }).ready();
-  for (const number of [5, 6]) hub.issue(number, ["agent-working"], { updated: 90 });
+  for (const number of [5, 6, 7]) hub.issue(number, ["agent-working"], { updated: 90 });
   await hub.connector.tick();
   await hub.event(issueEvent("labeled", ["ready-for-agent"], "ready-for-agent", { at: 90 }));
+  await hub.until(() => hub.state() === "building");
   expect(hub.state()).toBe("building");
 
   const reopened = { at: 300, number: 6 };
   for (const number of [5, 6]) hub.person(number, { state: "CLOSED", stateReason: "NOT_PLANNED" });
+  hub.person(7, { state: "CLOSED", stateReason: "COMPLETED" }, 110);
   hub.onRead = async () => {
     if (hub.calls.at(-1) === "read 6")
       await deliver(hub.send, "during", issueEvent("reopened", [], undefined, reopened));
   };
   await hub.reconcile();
-  expect([hub.state(5), hub.state(6)]).toEqual(["cancelled", "building"]);
+  expect([5, 6, 7].map(hub.state)).toEqual(["cancelled", "inbox", "cancelled"]);
+  const label = ["labeled", ["ready-for-agent"], "ready-for-agent"] as const;
+  await hub.event(issueEvent(label[0], [...label[1]], label[2], { at: 109, number: 7 }));
+  expect(hub.state(7)).toBe("cancelled");
   await hub.event(issueEvent("labeled", ["ready-for-agent"], "ready-for-agent", { at: 100 }));
+  await hub.until(() => hub.state() === "cancelled");
   expect(hub.state()).toBe("cancelled");
 });
 
@@ -706,7 +761,7 @@ test("the reconcile only reads a repository that is not named, and reads a finis
   hub.move(second!.id, "cancelled");
   hub.person(6, { state: "CLOSED", stateReason: "NOT_PLANNED" });
   await hub.reconcile();
-  expect(hub.calls).toEqual(["page 0", "page 0"]);
+  expect(hub.calls).toEqual(["page 0", "merged", "page 0", "merged"]);
   expect(hub.state()).toBe("building");
   expect(logs).toEqual([]);
 });
@@ -750,7 +805,7 @@ test("the reconcile reads every page and adds each issue once", async () => {
     for (let number = 1; number <= count; number++) hub.issue(number, ["ready-for-agent"]);
     hub.issue(1000, ["bug"]);
     await hub.connector.tick();
-    expect(hub.calls).toEqual([...pages]);
+    expect(hub.calls).toEqual([...pages, "merged"]);
     expect(hub.items.open()).toHaveLength(count);
     expect(hub.items.open().every((item) => item.stage === "ready")).toBe(true);
     expect(hub.history()[0]).toMatchObject({ actor: "system", name: "github reconcile" });
@@ -771,9 +826,9 @@ test("the reconcile runs at once, then hourly, and never twice at a time", async
     running--;
   };
   await Promise.all([hub.connector.tick(), hub.connector.tick()]);
-  expect(hub.calls).toEqual(["page 0"]);
+  expect(hub.calls).toEqual(["page 0", "merged"]);
   await Promise.all([hub.reconcile(), hub.reconcile(), hub.reconcile()]);
-  expect(hub.calls).toHaveLength(4);
+  expect(hub.calls).toHaveLength(8);
   expect(most).toBe(1);
 });
 
@@ -818,7 +873,7 @@ test("drift is repaired toward the side that changed, and toward GitHub when bot
     ["agent-working"],
     ["ready-for-human"],
     [],
-    ["agent-working"],
+    [],
     ["needs-info", "ready-for-agent"],
   ]);
   const [calls, events] = [writes(hub.calls).length, hub.history().length];
@@ -872,25 +927,6 @@ test("an unrelated label does not undo a move whose labels are not written yet",
   expect(hub.state()).toBe("building, waiting");
 });
 
-test("a person's label during a write survives it", async () => {
-  const hub = await setup().ready();
-  hub.issue(5, ["ready-for-agent"]);
-  await hub.connector.tick();
-  hub.onWrite = async (_, action) => {
-    if (action !== "labeled") return;
-    hub.person(5, { labels: ["agent-working", "ready-for-agent", "needs-info"] });
-    const { labels, updated: at } = hub.issues.get(5)!;
-    await deliver(hub.send, "during", issueEvent("labeled", labels, "needs-info", { at }));
-  };
-  hub.move(hub.items.open()[0]!.id, "building");
-  await hub.done();
-  expect(hub.issues.get(5)!.labels).toEqual(["agent-working", "needs-info"]);
-  const { length } = writes(hub.calls);
-  await hub.reconcile();
-  expect(hub.state()).toBe("building, waiting");
-  expect(writes(hub.calls)).toHaveLength(length);
-});
-
 test("a page read before a newer webhook does not undo it", async () => {
   const hub = await setup().ready();
   hub.issue(5, ["ready-for-agent"]);
@@ -930,6 +966,7 @@ test("an item whose issue closed ends as done with its merged PR, or as cancelle
     [closed([{ merged: false, body: "Closes #6" }]), "cancelled"],
     [closed([{ merged: true, branch: "issue-7-x", repo: "orchard/other" }]), "cancelled"],
     [closed([{ merged: true, body: "Closes #8" }], "NOT_PLANNED"), "cancelled"],
+    [closed([{ merged: true, body: "Closes #9" }], "DUPLICATE"), "cancelled"],
   ];
   cases.forEach(([issue], i) => {
     hub.issue(i + 1, [], issue);
@@ -953,26 +990,36 @@ test("an item whose issue closed ends as done with its merged PR, or as cancelle
 });
 
 test("a label left on a finished item is removed at the next reconcile", async () => {
+  for (const [stage, stateReason] of [
+    ["cancelled", "NOT_PLANNED"],
+    ["done", "COMPLETED"],
+  ] as const) {
+    const hub = await setup().ready();
+    hub.issue(5, ["agent-working"]);
+    await hub.connector.tick();
+    hub.failing.add("remove agent-working");
+    hub.person(5, { state: "CLOSED", stateReason }, 100);
+    if (stage === "done") await hub.event(merge(100), "pull_request");
+    else await hub.event(closedAs("not_planned", 100));
+    expect([hub.state(), hub.issues.get(5)!.labels]).toEqual([stage, ["agent-working"]]);
+    hub.failing.clear();
+    await hub.reconcile();
+    expect([hub.state(), hub.issues.get(5)!.labels]).toEqual([stage, []]);
+    expect(writes(hub.calls)).toEqual(["remove agent-working"]);
+    const { length } = hub.calls;
+    await hub.reconcile();
+    expect(hub.calls.slice(length)).toEqual(["page 0", "merged"]);
+  }
+});
+
+test("an issue closed as completed keeps its item until the reconcile, also when the item moves", async () => {
   const hub = await setup().ready();
-  hub.issue(5, ["agent-working"]);
-  await hub.connector.tick();
-  hub.failing.add("remove agent-working");
-  hub.person(5, { state: "CLOSED", stateReason: "NOT_PLANNED" });
-  await hub.event(
-    issueEvent("closed", ["agent-working"], undefined, {
-      at: hub.issues.get(5)!.updated,
-      state: "closed",
-      reason: "not_planned",
-    }),
-  );
-  expect([hub.state(), hub.issues.get(5)!.labels]).toEqual(["cancelled", ["agent-working"]]);
-  hub.failing.clear();
+  hub.issue(5, [], { state: "CLOSED", stateReason: "COMPLETED" });
+  hub.add(5, "ready");
+  await hub.done();
+  expect([hub.state(), hub.issues.get(5)!.labels]).toEqual(["ready", ["ready-for-agent"]]);
   await hub.reconcile();
-  expect(hub.issues.get(5)!.labels).toEqual([]);
-  expect(writes(hub.calls)).toEqual(["remove agent-working"]);
-  const { length } = hub.calls;
-  await hub.reconcile();
-  expect(hub.calls.slice(length)).toEqual(["page 0"]);
+  expect([hub.state(), hub.issues.get(5)!.labels]).toEqual(["cancelled", []]);
 });
 
 test("a database from before the connector opens with its items", async () => {
@@ -1026,5 +1073,333 @@ test("the running server reconciles on its refresh and takes the label off after
   const merged = { action: "closed", pull_request, repository: shop };
   expect((await deliver(send, "one", merged, "pull_request")).status).toBe(202);
   while (hub.issues.get(5)!.labels.length) await Bun.sleep(5);
-  expect(hub.calls).toEqual(["page 0", "read 5", "remove agent-working"]);
+  expect(hub.calls).toEqual(["page 0", "merged", "read 5", "remove agent-working"]);
+});
+
+const merge = (at: number, branch = "issue-5-totals") => ({
+  action: "closed",
+  pull_request: {
+    html_url: "https://github.com/orchard/shop/pull/7",
+    merged_at: clock(at),
+    body: null,
+    head: { ref: branch },
+  },
+  repository: shop,
+});
+const closedAs = (reason: string, at: number) =>
+  issueEvent("closed", [], undefined, { at, state: "closed", reason });
+const item = (hub: ReturnType<typeof setup>) =>
+  hub.items.find("https://github.com/orchard/shop/issues/5")!;
+
+test("a lost merge webhook is repaired while the issue stays open", async () => {
+  for (const pull of [{ body: "Closes #5" }, { branch: "issue-5-totals" }]) {
+    const hub = await setup().ready();
+    const events = [
+      { at: 50, by: "sam", label: "agent-working" },
+      { at: 60, by: "sam", label: "bug" },
+    ];
+    hub.issue(5, ["agent-working"], { events });
+    await hub.connector.tick();
+    hub.issues.get(5)!.pulls = [{ merged: true, ...pull }];
+    await hub.reconcile();
+    expect([hub.state(), hub.issues.get(5)!.labels]).toEqual(["done", []]);
+    expect(item(hub).pr).toBe("https://github.com/orchard/shop/pull/1");
+    await hub.reconcile();
+    hub.person(5, { labels: ["ready-for-agent"] }, 200);
+    await hub.reconcile();
+    expect(hub.state()).toBe("ready");
+    expect(logs.filter((line) => line.includes("error"))).toEqual([]);
+  }
+  const hub = await setup().ready();
+  hub.issue(5, [], { pulls: [{ merged: true, body: "Closes #5", at: 50 }] });
+  hub.person(5, { labels: ["ready-for-agent"] });
+  await hub.connector.tick();
+  await hub.reconcile();
+  expect(hub.state()).toBe("ready");
+  hub.person(5, { labels: ["agent-working"] }, 200);
+  hub.issues.get(5)!.pulls = [{ merged: true, body: "Closes #5", at: 210 }];
+  await hub.reconcile();
+  expect([hub.state(), hub.issues.get(5)!.labels]).toEqual(["done", []]);
+});
+
+test("a missed merge counts once, also when Pluribus wrote a label after it", async () => {
+  const hub = await setup().ready();
+  hub.issue(5, ["agent-working"]);
+  await hub.connector.tick();
+  await hub.done();
+  hub.issues.get(5)!.pulls = [80, 90, 85].map((at) => ({ merged: true, body: "Closes #5", at }));
+  hub.move(item(hub).id, "ci-wait");
+  await hub.done();
+  expect(writes(hub.calls)).toEqual(["add ci-wait"]);
+  await hub.reconcile();
+  expect([hub.state(), hub.issues.get(5)!.labels]).toEqual(["done", []]);
+  hub.items.apply(item(hub), { type: "reopen", by: foreman }, { specRequiredFor: [] });
+  hub.move(item(hub).id, "ready");
+  await hub.done();
+  await hub.reconcile();
+  expect([hub.state(), hub.issues.get(5)!.labels]).toEqual(["ready", ["ready-for-agent"]]);
+});
+
+test("a reopened issue starts over also when its closing changed nothing", async () => {
+  for (const [labels, stage] of [
+    [[], "inbox"],
+    [["agent-working"], "building"],
+  ] as const) {
+    const hub = await setup({ labelRepos: "" }).ready();
+    const id = hub.add(5, "ready", "triage", "spec");
+    const by: AuthenticatedActor = { kind: "human", name: "sam" };
+    hub.items.apply(hub.items.get(id)!, { type: "approve-spec", by }, { specRequiredFor: [] });
+    hub.move(id, "building", "wait");
+    await hub.event(closedAs("completed", 1));
+    const { length } = hub.history();
+    await hub.event(issueEvent("reopened", [...labels], undefined, { at: 2 }));
+    expect(item(hub)).toMatchObject({ stage, specApprovedBy: null, waitingOnYou: false });
+    expect(
+      hub
+        .history()
+        .slice(length)
+        .map((row) => row.toStage),
+    ).toContain("inbox");
+  }
+});
+
+test("a second installation is found within the hour and reconciled at once", async () => {
+  const hub = await setup().ready();
+  const db = new Database();
+  const items = workItems(db);
+  hub.connector.attach({ id: barn.id, repo: barn.full_name, db, items });
+  const refresh = spyOn(hub.board, "refresh");
+  hub.issue(5, ["ready-for-agent"]);
+  await hub.connector.tick();
+  expect([refresh.mock.calls.length, items.open().length]).toEqual([1, 0]);
+  hub.installations.push({ id: 10, repositories: [barn] });
+  await hub.reconcile();
+  expect([refresh.mock.calls.length, items.open().length]).toEqual([2, 1]);
+  await hub.reconcile();
+  expect(refresh.mock.calls.length).toBe(2);
+});
+
+test("a failed refresh of the installations is tried again after a minute", async () => {
+  const hub = setup();
+  hub.board.protect(["orchard/main"]);
+  hub.failing.add("installations");
+  const refresh = spyOn(hub.board, "refresh");
+  const after = async (milliseconds: number) => {
+    setSystemTime(Date.now() + milliseconds);
+    undo.push(() => setSystemTime());
+    await hub.connector.tick();
+    await Bun.sleep(20);
+    return refresh.mock.calls.length;
+  };
+  expect(await after(0)).toBe(1);
+  expect(await after(15000)).toBe(1);
+  expect(await after(46000)).toBe(2);
+});
+
+test("a merge from before the issue's latest round does not finish its item", async () => {
+  const hub = await setup({ labelRepos: "" }).ready();
+  const { length } = hub.history();
+  await hub.event(issueEvent("reopened", ["ready-for-agent"], undefined, { at: 10 }));
+  expect(hub.history().slice(length)).toMatchObject([{ toStage: "ready" }]);
+  await hub.event(merge(9), "pull_request");
+  expect(hub.state()).toBe("ready");
+  await hub.event(merge(20), "pull_request");
+  expect(hub.state()).toBe("done");
+  await hub.event(issueEvent("labeled", ["ready-for-agent"], "ready-for-agent", { at: 30 }));
+  await hub.event(issueEvent("unlabeled", ["ready-for-agent"], "needs-info", { at: 31 }));
+  await hub.event(merge(25), "pull_request");
+  expect(hub.state()).toBe("ready");
+
+  hub.issue(5, [], { pulls: [{ merged: true, body: "Closes #5", at: 35, linked: true }] });
+  hub.person(5, { state: "CLOSED" }, 40);
+  hub.person(5, { state: "OPEN" }, 50);
+  hub.person(5, { state: "CLOSED", stateReason: "COMPLETED" }, 60);
+  await hub.reconcile();
+  expect(hub.state()).toBe("cancelled");
+});
+
+test("closing as not planned after a merge cancels, and one from before it does not", async () => {
+  for (const [at, stage] of [
+    [20, "cancelled"],
+    [5, "done"],
+  ] as const) {
+    const hub = await setup({ labelRepos: "" }).ready();
+    await hub.event(issueEvent("labeled", ["agent-working"], "agent-working"));
+    await hub.event(merge(10), "pull_request");
+    await hub.event(closedAs("not_planned", at));
+    expect([at, hub.state()]).toEqual([at, stage]);
+  }
+});
+
+test("a half-done label write does not bring a cancelled item back", async () => {
+  const hub = await setup().ready();
+  hub.issue(5, ["agent-working"]);
+  await hub.connector.tick();
+  await hub.done();
+  const [{ id }] = hub.items.open() as [WorkItem];
+  hub.failing.add("remove agent-working");
+  hub.move(id, "ready");
+  await hub.done();
+  hub.failing.add("read 5");
+  hub.move(id, "cancelled");
+  await hub.done();
+  hub.failing.clear();
+  await hub.reconcile();
+  expect([hub.state(), hub.issues.get(5)!.labels]).toEqual(["cancelled", []]);
+});
+
+test("a person's change after a half-done label write is followed", async () => {
+  const hub = await setup().ready();
+  hub.issue(5, ["agent-working"]);
+  await hub.connector.tick();
+  await hub.done();
+  hub.failing.add("remove agent-working");
+  hub.move(item(hub).id, "ready");
+  await hub.done();
+  hub.person(5, { labels: ["agent-working"] });
+  const { updated: at } = hub.issues.get(5)!;
+  await hub.event(issueEvent("unlabeled", ["agent-working"], "ready-for-agent", { at }));
+  expect(hub.state()).toBe("building");
+  hub.move(item(hub).id, "ready");
+  await hub.done();
+  hub.person(5, { labels: ["agent-working", "ready-for-agent", "needs-info"] });
+  await hub.reconcile();
+  expect(hub.state()).toBe("building, waiting");
+  hub.person(5, { labels: ["ready-for-agent"] });
+  await hub.reconcile();
+  expect(hub.state()).toBe("ready");
+});
+
+test("a label write goes on when an unrelated delivery arrives during the read or the write", async () => {
+  for (const during of ["onRead", "onWrite"] as const) {
+    const hub = await setup().ready();
+    hub.issue(5, ["ready-for-agent"]);
+    await hub.connector.tick();
+    await hub.done();
+    hub[during] = async () => {
+      hub[during] = async () => {};
+      const labels = [...hub.issues.get(5)!.labels, "bug"];
+      hub.person(5, { labels });
+      const { updated: at } = hub.issues.get(5)!;
+      await deliver(hub.send, "during", issueEvent("labeled", labels, "bug", { at }));
+    };
+    hub.move(item(hub).id, "building");
+    await hub.done();
+    expect([during, hub.issues.get(5)!.labels.sort()]).toEqual([during, ["agent-working", "bug"]]);
+  }
+});
+
+test("a read older than the last webhook is repeated, then left for the next reconcile", async () => {
+  const hub = await setup().ready();
+  hub.issue(5, []);
+  await hub.event(issueEvent("labeled", ["agent-working"], "agent-working", { at: 300 }));
+  hub.move(item(hub).id, "ready");
+  await hub.done();
+  expect(hub.calls).toEqual(Array(5).fill("read 5"));
+  expect(logs.at(-1)).toContain("older issue");
+});
+
+test("labels a person changes during a write are not overwritten", async () => {
+  const hub = await setup().ready();
+  hub.issue(5, ["ready-for-agent"]);
+  await hub.connector.tick();
+  const send = async (action: string, label: string) => {
+    const { labels, updated: at } = hub.issues.get(5)!;
+    await deliver(hub.send, crypto.randomUUID(), issueEvent(action, labels, label, { at }));
+  };
+  hub.onWrite = async (_, action) => {
+    hub.onWrite = async () => {};
+    if (action !== "labeled") return;
+    hub.person(5, { labels: ["ready-for-agent", "agent-working", "needs-info"] });
+    await send("labeled", "needs-info");
+    hub.person(5, { labels: ["ready-for-agent", "needs-info"] });
+    await send("unlabeled", "agent-working");
+  };
+  hub.move(hub.items.open()[0]!.id, "building");
+  await hub.done();
+  expect(hub.issues.get(5)!.labels).toEqual(["ready-for-agent", "needs-info"]);
+  expect(hub.state()).toBe("ready, waiting");
+});
+
+test("a label removed on GitHub is not written back when the factory moved the item", async () => {
+  const hub = await setup().ready();
+  hub.issue(5, ["ready-for-agent"]);
+  await hub.connector.tick();
+  hub.person(5, { labels: [] });
+  hub.move(hub.items.open()[0]!.id, "building");
+  await hub.done();
+  await hub.reconcile();
+  expect([hub.state(), hub.issues.get(5)!.labels]).toEqual(["building", []]);
+  expect(writes(hub.calls)).toEqual([]);
+});
+
+test("a reopening in the same second as the read of the closed issue counts", async () => {
+  const hub = await setup({ labelRepos: "" }).ready();
+  hub.issue(5, ["ready-for-agent"]);
+  await hub.connector.tick();
+  hub.person(5, { state: "CLOSED", stateReason: "NOT_PLANNED", labels: [] }, 100);
+  await hub.reconcile();
+  expect(hub.state()).toBe("cancelled");
+  hub.person(5, { state: "OPEN", stateReason: "REOPENED" }, 100);
+  await hub.event(issueEvent("reopened", [], undefined, { at: 100 }));
+  await Bun.sleep(20);
+  expect(hub.state()).toBe("inbox");
+});
+
+test("an issue labelled, closed and reopened within one second is followed to the end", async () => {
+  for (const lost of [false, true]) {
+    const hub = await setup({ labelRepos: "" }).ready();
+    hub.issue(5, ["ready-for-agent"], { updated: 5, events: [{ at: 5, by: "sam" }] });
+    await hub.event(issueEvent("labeled", ["ready-for-agent"], "ready-for-agent", { at: 5 }));
+    await hub.event(closedAs("not_planned", 5));
+    if (!lost) await hub.event(issueEvent("reopened", ["ready-for-agent"], undefined, { at: 5 }));
+    await hub.until(() => hub.state() === "ready");
+    expect([lost, hub.state()]).toEqual([lost, "ready"]);
+  }
+});
+
+test("two label events of one second are settled by reading the issue once", async () => {
+  const hub = await setup({ labelRepos: "" }).ready();
+  const both = ["agent-working", "ci-wait"];
+  hub.issue(5, both, { updated: 5 });
+  await hub.event(issueEvent("labeled", both, "ci-wait", { at: 5 }));
+  await hub.event(issueEvent("labeled", ["agent-working"], "agent-working", { at: 5 }));
+  await hub.until(() => hub.calls.length > 0 && hub.state() === "ci-wait");
+  await Bun.sleep(20);
+  expect([hub.state(), hub.calls]).toEqual(["ci-wait", ["read 5"]]);
+
+  hub.move(item(hub).id, "cancelled");
+  hub.person(5, { labels: [...both, "needs-info"] }, 5);
+  await hub.event(issueEvent("labeled", [...both, "needs-info"], "needs-info", { at: 5 }));
+  expect(hub.state()).toBe("ci-wait, waiting");
+});
+
+test("a repository that became protected takes no more deliveries, by name or by id", async () => {
+  repositories["orchard/renamed"] = shop.id;
+  undo.push(() => delete repositories["orchard/renamed"]);
+  for (const name of ["Orchard/Shop", "orchard/renamed"]) {
+    const hub = await setup().ready();
+    hub.board.protect([name]);
+    await hub.board.refresh();
+    expect((await deliver(hub.send, "one", queued)).status).toBe(202);
+    expect(hub.items.open()).toEqual([]);
+    expect(deliveries(hub.main)).toMatchObject([
+      { result: "rejected", reason: "read-only repository", payload: null },
+    ]);
+    expect(deliveries(hub.db)).toEqual([]);
+  }
+});
+
+test("a protected repository does not disconnect the others of its installation", async () => {
+  const hub = setup();
+  hub.installations[0]!.repositories.unshift({ id: 1, full_name: "orchard/main" });
+  await hub.ready();
+  expect(hub.board.installed(shop.id)).toBe("orchard/shop");
+  expect(hub.board.installed(1)).toBeUndefined();
+  const single = projects(withApp(), "orchard/main");
+  single.protect(["orchard/main"]);
+  expect(await single.refresh()).toBe(false);
+  hub.installations[0]!.repositories.unshift({ id: 5, full_name: "orchard/barn" });
+  expect(await hub.board.refresh()).toBe(false);
+  expect(hub.board.installed(shop.id)).toBeUndefined();
 });
