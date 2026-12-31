@@ -10,30 +10,62 @@ The GitHub adapter reads the configured checkout and any repositories added from
 
 ## Work items
 
-The server can hold the factory's own work items and move them by fixed rules. Nothing moves one yet: [ADR 0008](adr/0008-installable-factory-client.md) still holds, so the running factory plans, builds and merges.
+The server can hold the factory's own work items and move them by fixed rules. Only the [GitHub connector](#github-connector) moves one, to follow what happened on GitHub. [ADR 0008](adr/0008-installable-factory-client.md) still holds, so the running factory plans, builds and merges.
 
 [`transition(item, event, policy)`](../apps/server/work-item.ts) does no I/O. It returns the changed item or a rejection with a reason.
 
 | From | To |
 |---|---|
 | `inbox` | `ready` |
-| `ready` | `triage`, `building` |
+| `ready` | `inbox`, `triage`, `building` |
 | `triage` | `ready`, `spec`, `building` |
-| `spec` | `triage`, `building` |
+| `spec` | `ready`, `triage`, `building` |
 | `building` | `ready`, `ci-wait`, `review` |
-| `ci-wait` | `building`, `review` |
-| `review` | `building`, `ci-wait` |
+| `ci-wait` | `ready`, `building`, `review` |
+| `review` | `ready`, `building`, `ci-wait` |
 | any open stage | `cancelled` |
 | `building`, `ci-wait`, `review` | `done`, by the merge event only |
+| `done`, `cancelled` | `inbox`, by the reopen event only |
 
 - **Spec.** A kind listed in the policy's `specRequiredFor` enters `building` only with an approved spec. Only a person approves one, in the `spec` stage. Entering `spec` or `triage` again clears the approval.
-- **Done.** The merge event carries the URL of the merged PR. `done` and `cancelled` are final.
+- **Done.** The merge event carries the URL of the merged PR. Only the reopen event moves an item out of `done` or `cancelled`. It clears the approval, the PR and the flag.
 - **Waiting on you** is a flag beside the stage. Finishing the item clears it.
 - **Who.** Every event names a `human`, an `agent` or the `system`. The function trusts that name, so the caller sets it from how the request came in, never from the message's own text.
 
 [The store](../apps/server/work-item-store.ts) adds two tables to each factory's database. `work_items` holds the current state and a `version`. `work_item_events` gets one row per accepted transition, in the same transaction, and is never trimmed. A caller passes the version it read. If the item has changed since, it gets a conflict, nothing is written, and it reads the item again before deciding.
 
 Board pages receive the open items in the optional `workItems` field of a frame, again on every change. The web app does not show them yet.
+
+## GitHub connector
+
+[The connector](../apps/server/github-connector.ts) keeps work items and GitHub issues in step for the repositories added from Home. It is off until [a setting](hosting.md#follow-github) turns it on. The server's main factory stays read-only and is never served by it.
+
+`POST /webhooks/github` checks a delivery in this order:
+
+| Check | Answer |
+|---|---|
+| Over 256 KB | 413 |
+| `X-Hub-Signature-256` missing or wrong, or no secret saved | 401 |
+| No delivery id, or a body that can't be read | 400 |
+| Repository is no factory added from Home | 202, stored as rejected |
+| Delivery accepted before | 202, stored as duplicate |
+| Anything else | 202, applied and stored as accepted |
+
+An accepted delivery and the moves it causes are one transaction. If they fail, the answer is 500 and the same delivery can be sent again. The `deliveries` table keeps rows for 30 days, and at most 1,000 rejected ones.
+
+[Two pure functions](../apps/server/github-events.ts) translate between labels and stages. Labels other than these five are never touched.
+
+| Item | Labels |
+|---|---|
+| `inbox`, `done`, `cancelled` | none |
+| `ready` | `ready-for-agent` |
+| `triage`, `spec`, `building`, `review` | `agent-working` |
+| `ci-wait` | `agent-working`, `ci-wait` |
+| any open stage, waiting on you | `needs-info`, or `ready-for-human` when that is already there |
+
+- **From GitHub.** A label moves the item, and the item is added when it is new. Closing an issue as not planned or duplicate cancels it. A merged PR finishes the items of the issues that its `issue-<N>-…` branch or a closing word names. Reopening the issue, or putting a new factory label on it, brings a finished item back.
+- **To GitHub.** A move made in Pluribus changes the labels, only in the repositories named in `GITHUB_LABEL_REPOS`. The App's own events are stored and ignored, so nothing echoes.
+- **Reconcile.** At start and every hour the connector reads every open issue with a factory label and every issue whose item is still open. `work_item_labels` holds the labels both sides last agreed on, so a repair goes toward the side that changed. When both did, GitHub wins.
 
 ## Historical proposal, November 2026
 

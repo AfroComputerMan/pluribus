@@ -93,6 +93,30 @@ on the host and enter its code within five minutes. Reload the unit for a new
 code per device. Verify that Home shows the expected factory and a data age.
 Revoke lost devices under Factory settings.
 
+## Follow GitHub
+
+Optional. With these settings Pluribus receives GitHub's webhooks and moves its
+[work items](technical.md#github-connector) with the issues of the repositories
+added from Home. Without `GITHUB_WEBHOOK_URL` it does none of this. Add them to
+the service environment file and restart.
+
+```ini
+GITHUB_WEBHOOK_URL=https://hooks.example/webhooks/github
+GITHUB_LABEL_REPOS=owner/repo,owner/other
+GITHUB_WEBHOOK_SECRET=
+```
+
+- `GITHUB_WEBHOOK_URL` is the public HTTPS address GitHub posts to. Route only
+  `/webhooks/github` to the server. Serve alone is private, so GitHub can't
+  reach it.
+- `GITHUB_LABEL_REPOS` names the repositories whose labels Pluribus may write.
+  Leave out every repository where another factory sets the same labels, or the
+  two will undo each other. Empty means it only reads.
+- `GITHUB_WEBHOOK_SECRET` is only for an App registered before these settings.
+  On GitHub, give that App the webhook address, a secret, the
+  [permissions and events](../README.md#connect-an-existing-factory) of a new one, and accept
+  them on the installation. An App registered later gets its secret by itself.
+
 ## Update and roll back
 
 From the reviewed source checkout, stage and test the next revision before

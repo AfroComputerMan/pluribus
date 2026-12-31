@@ -101,6 +101,10 @@ For optional issue creation, use **GitHub repositories → Register GitHub App**
 approve the private app on GitHub, install it on selected repositories and
 refresh the list. Enable issue creation per project in Factory settings.
 Each submission requires confirmation. The app requests issue write access.
+When the server is set to [follow GitHub](docs/hosting.md#follow-github), it
+requests write access to contents, issues and pull requests, read access to
+checks, actions and metadata, and the events `issues`, `issue_comment`,
+`pull_request`, `pull_request_review`, `check_suite` and `workflow_run`.
 The active factory and its declared repositories stay read-only. Keep the
 server's SQLite file private. It contains the app signing key after registration.
 
