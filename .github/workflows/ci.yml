@@ -55,6 +55,9 @@ jobs:
       - name: Type-check and test the factory server and client
         run: bunx tsc -p apps/tsconfig.json --noEmit && bun test apps packages
 
+      - name: Validate the sample factory definition
+        run: bun packages/definition/bin/validate.ts packages/definition/sample
+
       # The sidecar is a nested package with its own deps + lockfile; `bun run
       # build:sidecar` (bun --compile) resolves them from this directory.
       - name: Install JS dependencies (sidecar)
