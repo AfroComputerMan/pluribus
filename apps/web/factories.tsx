@@ -59,6 +59,9 @@ export function Factories({ data, action }: { data: Frame; action: (a: Action) =
         </button>
       </div>
       {live.length > 0 && live.length !== rows.length && <small>Totals exclude sample data</small>}
+      {totals.some((r) => r.warning || (!r.sample && !r.updated)) && (
+        <small>Totals may be incomplete</small>
+      )}
       <div className="factory-totals">
         {metrics.map(([key, title]) => (
           <div key={key}>

@@ -548,6 +548,12 @@ export async function readFactory(
     },
     empty,
   );
+  if (
+    archive.after &&
+    archive.coverageStart &&
+    Date.parse(archive.coverageStart) >= Date.now() - 30 * 86400000
+  )
+    warnings.push("Loading older merges. The 30-day total is still updating.");
   const emptyReports = { rows: [], proposals: [], windows: [] };
   const local = generic
     ? emptyReports

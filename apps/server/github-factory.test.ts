@@ -219,7 +219,14 @@ test("only an issue's own branch counts as a factory merge, even without a recor
   expect(result.runs.map((r) => r.id)).toEqual(["3"]);
   expect(result.runs[0]?.hours).toBeUndefined();
   const calls: string[] = [];
-  const repository = { databaseId: 42, open: { nodes: [] }, closed };
+  const repository = {
+    databaseId: 42,
+    open: { nodes: [] },
+    closed: {
+      nodes: closed.nodes.map((row) => ({ ...row, updatedAt: new Date().toISOString() })),
+      pageInfo: { hasNextPage: true, endCursor: "more" },
+    },
+  };
   const remote = await readFactory(
     { repo: "sample/example", id: 42 },
     new Database(),
@@ -229,6 +236,7 @@ test("only an issue's own branch counts as a factory merge, even without a recor
     },
   );
   expect(calls).toEqual(["gh"]);
+  expect(remote.warning).toContain("Loading older merges");
   expect(remote.runs.map((r) => r.id)).toEqual(["1", "2", "3"]);
   const changed = await readFactory({ repo: "sample/example", id: 43 }, new Database(), async () =>
     JSON.stringify({ data: { repository } }),
