@@ -1,4 +1,4 @@
-import { Factories } from "./factories";
+import { Factories, FactoryIcon } from "./factories";
 import { Projects } from "./projects";
 import Markdown from "react-markdown";
 import { dateTime, retroTitle } from "./date";
@@ -8,6 +8,7 @@ import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   House,
+  Plus,
   ChartNoAxesCombined,
   Workflow,
   Boxes,
@@ -140,9 +141,9 @@ function Connect({ status }: { status: string }) {
 }
 function Shell({ data, status }: { data: Frame; status: string }) {
   const { runs, page, meta } = data;
-  const global =
-    !new URLSearchParams(location.search).has("factory") &&
-    (page === "home" || page === "settings");
+  const selected = new URLSearchParams(location.search).get("factory");
+  const global = !selected && (page === "home" || page === "settings");
+  const active = global ? undefined : data.factories?.find((f) => f.id === (selected ?? "main"));
   const title = global ? "Pluribus" : meta.name;
   const dialog = useRef<HTMLDialogElement>(null);
   const [ping, check] = useState(0);
@@ -224,11 +225,24 @@ function Shell({ data, status }: { data: Frame; status: string }) {
             <House />
           </a>
           <hr />
-          {!global && (
-            <a title={meta.name} href="#home" className="avatar">
-              {meta.name[0]}
+          {data.factories?.map((f) => (
+            <a
+              key={f.id}
+              title={f.name}
+              aria-label={f.name}
+              aria-current={active === f || undefined}
+              href={"?factory=" + f.id + "#home"}
+            >
+              {f.repo && data.icons?.[f.repo.toLowerCase()] ? (
+                <FactoryIcon data={data} repo={f.repo} size={23} />
+              ) : (
+                <span className="avatar">{f.name[0]}</span>
+              )}
             </a>
-          )}
+          ))}
+          <a title="Add factory" aria-label="Add factory" href="?add-factory#home">
+            <Plus />
+          </a>
           <div className="space" />
           <button
             title="Switch theme"
@@ -245,7 +259,7 @@ function Shell({ data, status }: { data: Frame; status: string }) {
         </section>
         <section className="side">
           <strong>
-            <Boxes />
+            {active ? <FactoryIcon data={data} repo={active.repo} size={21} /> : <Boxes />}
             {title}
           </strong>
           {global ? (
@@ -261,7 +275,7 @@ function Shell({ data, status }: { data: Frame; status: string }) {
               <hr />
               {data.factories?.map((f) => (
                 <a key={f.id} href={"?factory=" + f.id + "#home"}>
-                  <Boxes />
+                  <FactoryIcon data={data} repo={f.repo} />
                   {f.name}
                 </a>
               ))}

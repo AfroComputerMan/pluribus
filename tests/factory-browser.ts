@@ -20,6 +20,12 @@ try {
     using temp = mkdtempDisposableSync(scratch + "/run-");
     const home = temp.path;
     const data = home + "/.local/share/pluribus/sample";
+    const config = home + "/.local/share/pluribus/config";
+    mkdirSync(config, { recursive: true });
+    const icon =
+      "data:image/png;base64," +
+      Buffer.from(await Bun.file("src-tauri/icons/128x128.png").arrayBuffer()).toString("base64");
+    writeFileSync(config + "/icons.json", JSON.stringify({ "sample/orchard": icon }));
     const questionId = createHash("sha256")
       .update("Which address should appear on receipts?")
       .digest("hex");
@@ -68,7 +74,10 @@ esac`,
       await page.getByLabel("Pairing code").fill(await Bun.file(data + "/pair").text());
       await page.getByRole("button", { name: "Connect" }).click();
       await page.getByRole("heading", { name: "Factories" }).waitFor();
-      await page.getByRole("button", { name: "Add factory" }).click();
+      const rail = page.locator(".rail");
+      const orchard = rail.getByRole("link", { name: "Orchard · Sample" });
+      await orchard.locator("img").waitFor({ timeout: 3000 });
+      await rail.getByTitle("Add factory").click();
       await page.getByLabel("GitHub repository").fill("sample/store");
       await page.getByLabel("Factory name").fill("Store");
       await page.getByRole("button", { name: "Create factory" }).click();
@@ -76,8 +85,7 @@ esac`,
       await page.locator("nav").getByRole("link", { name: "Runs", exact: true }).click();
       await page.locator("main .runrow").getByText("Store inventory").waitFor();
       assert.equal(await page.locator("main .runrow").count(), 1);
-      await page.getByTitle("Home", { exact: true }).click();
-      await page.locator(".factory-list a").filter({ hasText: "Orchard" }).click();
+      await orchard.click();
       await page.getByRole("heading", { name: "Waiting on you" }).waitFor();
       await page.getByTitle("Check connection").click();
       await page.getByText(/Server responded in/).waitFor();
@@ -92,6 +100,9 @@ esac`,
       await page.locator("nav").getByRole("link", { name: "Task board" }).click();
       const live = page.locator(".pm-card").filter({ hasText: "Keep draft orders offline" });
       await live.getByText("issue-2-offline-orders").waitFor();
+      assert.equal(await orchard.getAttribute("aria-current"), "true");
+      assert.equal(await orchard.locator("img").getAttribute("src"), icon);
+      assert.equal(await page.locator(".side strong img").getAttribute("src"), icon);
       const done = page
         .locator(".pm-board section")
         .filter({ has: page.locator("strong").filter({ hasText: "Done" }) });
@@ -154,8 +165,7 @@ esac`,
       await changing.getByText("Build", { exact: true }).waitFor();
       assert.equal(await page.locator('main a[href^="#run/"]').count(), 9);
       assert.equal(await page.evaluate(() => performance.timeOrigin), load);
-      await page.getByTitle("Home", { exact: true }).click();
-      await page.locator(".factory-list a").filter({ hasText: "sample/store" }).click();
+      await rail.getByRole("link", { name: "Store" }).click();
       await page.locator("nav").getByRole("link", { name: "Task board" }).click();
       await page.locator(".pm-card").getByText("Store inventory").waitFor();
       assert.equal(await page.getByText("Check receipts").count(), 0);

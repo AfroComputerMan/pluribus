@@ -22,6 +22,7 @@ import { randomBytes, createHash } from "node:crypto";
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 type Client = {
   scope: string;
+  sidebarSent?: boolean;
   error?: string;
   sent?: string;
   posting?: boolean;
@@ -107,8 +108,11 @@ function factoryScope(
     }
   }
   let source: Factory | undefined;
-  function notify(page: string) {
-    for (const ws of clients) if (ws.data.page === page) sync(ws);
+  function notify(page?: string) {
+    for (const ws of clients) {
+      if (!page) ws.data.sidebarSent = false;
+      if (!page || ws.data.page === page) sync(ws);
+    }
   }
   async function expand(page: string) {
     const base = current.get(page)?.runs[0];
@@ -317,8 +321,8 @@ function factoryScope(
         meta,
         token,
         devices,
-        factories: page === "home" || page === "settings" ? hub.list() : undefined,
-        icons: page === "home" ? hub.icons : undefined,
+        factories: page === "home" || !ws.data.sidebarSent ? hub.list() : undefined,
+        icons: ws.data.sidebarSent ? undefined : hub.icons,
         factoryWrites: enabled(),
         sent: ws.data.sent,
         workspace,
@@ -347,6 +351,7 @@ function factoryScope(
         removed: [...removed],
       } satisfies Frame),
     );
+    ws.data.sidebarSent = true;
     ws.data.since = { seq, log };
   }
   function refreshCards() {
@@ -778,7 +783,7 @@ export function start(
       if (!hub.valid(hash) || repo.toLowerCase() !== target.repo.toLowerCase()) throw Error();
       db.run("INSERT INTO factories(id,name,repo) VALUES (?,?,?)", [target.id, name, target.repo]);
       attach({ ...target, name });
-      hub.changed();
+      for (const scope of scopes.values()) scope.notify();
     },
   };
   const main = factoryScope(db, hub, detail, evaluate);

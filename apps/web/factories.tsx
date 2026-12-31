@@ -12,11 +12,34 @@ const metrics = [
   ["merged", "Merged · 30d"],
 ] as const;
 
+export function FactoryIcon({
+  data,
+  repo,
+  size = 18,
+}: {
+  data: Frame;
+  repo?: string;
+  size?: number;
+}) {
+  const icon = repo && data.icons?.[repo.toLowerCase()];
+  return icon ? (
+    <img className="factory-icon" width={size} height={size} alt="" src={icon} />
+  ) : (
+    <Factory />
+  );
+}
+
 export function Factories({ data, action }: { data: Frame; action: (a: Action) => void }) {
   const rows = data.factories ?? [];
   const live = rows.filter((r) => !r.sample);
   const totals = live.length ? live : rows;
   const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (new URLSearchParams(location.search).has("add-factory")) {
+      history.replaceState(null, "", location.pathname + "?global#home");
+      dialog.current?.showModal();
+    }
+  }, []);
   const [query, choose] = useState("");
   const [pending, setPending] = useState("");
   const repo = repositoryName(query);
@@ -72,11 +95,10 @@ export function Factories({ data, action }: { data: Frame; action: (a: Action) =
       </div>
       <section className="factory-list">
         {rows.map((r) => {
-          const icon = data.icons?.[r.repo?.toLowerCase() ?? ""];
           return (
             <a key={r.id} href={"?factory=" + r.id + "#home"}>
               <div className="factory-title">
-                {icon ? <img width="36" height="36" alt="" src={icon} /> : <Factory />}
+                <FactoryIcon data={data} repo={r.repo} size={36} />
                 <div className="space">
                   <strong>{r.name}</strong>
                   <span>{r.repo}</span>

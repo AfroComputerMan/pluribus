@@ -53,6 +53,7 @@ export function connect(update: (view: Frame | undefined, status: string) => voi
       return update(undefined, "Use HTTPS or a loopback address.");
     }
     socket = ws;
+    let factories: Frame["factories"], icons: Frame["icons"];
     ws.onopen = () => subscribe();
     ws.onmessage = (e) => {
       if (socket !== ws) return;
@@ -67,6 +68,10 @@ export function connect(update: (view: Frame | undefined, status: string) => voi
       } catch {
         return ws.close(4400);
       }
+      factories = data.factories ?? factories;
+      icons = data.icons ?? icons;
+      data.factories = factories;
+      data.icons = icons;
       pairing = false;
       if (data.token) {
         key = localStorage.credential = data.token;

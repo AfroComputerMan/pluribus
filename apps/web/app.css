@@ -164,7 +164,27 @@ nav {
   width: 19px;
   height: 19px;
 }
-.avatar,
+.rail [aria-current] {
+  background: var(--on);
+  box-shadow: inset 2px 0 var(--accent);
+}
+.factory-icon {
+  flex: none;
+  object-fit: contain;
+  border-radius: 5px;
+}
+.avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 23px;
+  height: 23px;
+  font-size: 13px;
+  border-radius: 6px;
+  background: var(--fg);
+  color: var(--bg);
+  font-weight: 600;
+}
 .primary {
   background: var(--accent);
   color: #191611;
