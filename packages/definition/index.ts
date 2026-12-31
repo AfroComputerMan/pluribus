@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import Ajv, { type ErrorObject } from "ajv/dist/2020";
-import { isAlias, isScalar, parseDocument, visit, type Document } from "yaml";
+import { isAlias, isMap, isNode, isSeq, parseDocument, type Document } from "yaml";
 import { definition } from "../protocol";
 import { resolveConfig, type FactoryConfig, type Source, type Trigger } from "./resolve";
 
@@ -10,9 +10,15 @@ export type Definition = ReturnType<typeof definition.parse>;
 export const sampleDefinition = join(import.meta.dir, "sample");
 const schemas = join(import.meta.dir, "schemas");
 const validator = new Ajv({ strict: false, strictNumbers: true, allErrors: true });
+const schemaKeys = new Set<string>();
 for (const file of readdirSync(schemas))
-  if (file.endsWith(".schema.json"))
-    validator.addSchema(JSON.parse(readFileSync(join(schemas, file), "utf8")), file);
+  if (file.endsWith(".schema.json")) {
+    const schema = JSON.parse(readFileSync(join(schemas, file), "utf8"), (key, value) => {
+      if (key === "properties") for (const name of Object.keys(value)) schemaKeys.add(name);
+      return value;
+    });
+    validator.addSchema(schema, file);
+  }
 
 const types = {
   "factory.yaml": "factory",
@@ -35,29 +41,22 @@ export const formatError = ({ file, pointer, message }: LoadError) =>
   [file, pointer].filter(Boolean).join(" ") + ": " + message;
 
 type Fail = (message: string, pointer?: string) => void;
-function misplacedValues(doc: Document) {
-  const keys = new Set<string>();
-  visit(doc, {
-    Pair(_, { key, value }) {
-      const node = isAlias(key) ? key.resolve(doc) : key;
-      if (isScalar(node) && (node !== key || value === null)) keys.add(String(node.value));
-    },
-  });
-  return keys;
-}
-function withoutValues(
-  { instancePath, keyword, message = "", params }: ErrorObject,
-  misplaced: Set<string>,
-) {
-  const isSafe = (key: string) => /^[\p{L}\p{N}_.-]+$/u.test(key) && !misplaced.has(key);
-  const keys = instancePath.split("/").slice(1);
-  const unsafe = keys.findIndex((key) => !isSafe(key));
-  const pointer = keys.slice(0, unsafe < 0 ? undefined : unsafe).map((key) => "/" + key);
-  const unknown = keyword === "additionalProperties" ? params.additionalProperty : "";
-  return [
-    (unsafe < 0 ? "" : "an entry ") + message + (isSafe(unknown) ? ": " + unknown : ""),
-    pointer.join(""),
-  ] as const;
+function locate(doc: Document, { instancePath, params }: ErrorObject) {
+  const path = instancePath.split("/").slice(1);
+  const shown: string[] = [];
+  let node: unknown = doc.contents;
+  let offset: number | undefined;
+  for (const [depth, key] of [...path, params.additionalProperty].entries()) {
+    const parent = isAlias(node) ? node.resolve(doc) : node;
+    const pair = isMap(parent) && parent.items.find((item) => String(item.key) === key);
+    const child = isSeq(parent) ? parent.items[Number(key)] : pair && pair.key;
+    if (!isNode(child)) break;
+    offset = child.range?.[0];
+    const isShown = isSeq(parent) || schemaKeys.has(key);
+    if (isShown && shown.length === depth && depth < path.length) shown.push("/" + key);
+    node = pair ? pair.value : child;
+  }
+  return { pointer: shown.join(""), offset };
 }
 
 function parseFile(dir: string, file: string, type: string, fail: Fail) {
@@ -79,11 +78,10 @@ function parseFile(dir: string, file: string, type: string, fail: Fail) {
     yaml = block[1].trim() ? block[1] : "{}";
   }
   const doc = parseDocument(yaml, { prettyErrors: false, logLevel: "error" });
+  const line = (offset: number) =>
+    `line ${yaml.slice(0, offset).split("\n").length + Number(file.endsWith(".md"))}: `;
   const problems = [...doc.errors, ...doc.warnings];
-  for (const { pos, code } of problems) {
-    const line = yaml.slice(0, pos[0]).split("\n").length + Number(file.endsWith(".md"));
-    fail("line " + line + ": " + code);
-  }
+  for (const { pos, code } of problems) fail(line(pos[0]) + code);
   if (problems.length) return;
   let data;
   try {
@@ -93,9 +91,11 @@ function parseFile(dir: string, file: string, type: string, fail: Fail) {
   }
   const validate = validator.getSchema(type + ".schema.json")!;
   if (validate(data)) return body === undefined ? data : { ...data, body };
-  const misplaced = misplacedValues(doc);
-  for (const error of validate.errors!)
-    if (error.keyword !== "if") fail(...withoutValues(error, misplaced));
+  for (const error of validate.errors!) {
+    if (error.keyword === "if") continue;
+    const { pointer, offset } = locate(doc, error);
+    fail((offset === undefined ? "" : line(offset)) + error.message, pointer);
+  }
 }
 
 function parse(dir: string) {

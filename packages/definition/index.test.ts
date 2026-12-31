@@ -364,7 +364,7 @@ describe("errors", () => {
       ["workers/builder/worker.md", "/secrets"],
       ["workers/typo/worker.md", ""],
     ]);
-    expect(errors?.[0].message).toContain("extra");
+    expect(errors?.[0].message).toContain("line 5");
     expect(errors?.[4].message).toContain("line 3");
   });
 
@@ -377,7 +377,7 @@ describe("errors", () => {
     chmodSync(locked, 0);
     try {
       expect(loadConfig(dir).errors?.map(({ file, message }) => [file, message])).toEqual([
-        ["policy.yaml", "must be >= 0"],
+        ["policy.yaml", "line 5: must be >= 0"],
         ["skills/", "cannot be read"],
       ]);
     } finally {
@@ -441,6 +441,7 @@ describe("validate command", () => {
       "mcpServers: {docs: {url: https://example.org, Bearer MARKER}}",
       "harness: {type: omp, auth: {source: apiKeySecret, secretName, MARKER}}",
       "secrets: [&key MARKER]\nharness: {type: omp, auth: {source: subscription, *key }}",
+      "harness:\n  type: omp\n  auth:\n    source: apiKeySecret\n    secretName:\n    MARKER:",
       "secrets: [&key MARKER]\nmcpServers: {*key : {}}",
     ];
     const files = mistakes.map((yaml, i) => [`workers/w${i}/worker.md`, md(yaml, "MARKER")]);
@@ -450,11 +451,23 @@ describe("validate command", () => {
     expect(output).not.toContain("MARKER");
   });
 
-  test("points at a key that has a value of the wrong type", () => {
-    expect(
-      places({
-        "workers/builder/worker.md": md("mcpServers: {docs: {command: run, env: {PORT: 8080}}}"),
+  test("gives the line of a problem and no name its author chose", () => {
+    const { errors } = loadConfig(
+      repo({
+        "workers/builder/worker.md": md(`x-base: &base {type: gemini}
+harness: *base
+mcpServers:
+  docs:
+    command: run
+    env:
+      8080: []
+cron: daily`),
       }),
-    ).toEqual(["workers/builder/worker.md /mcpServers/docs/env/PORT"]);
+    );
+    expect(errors?.map(({ pointer, message }) => [pointer, message.split(":")[0]])).toEqual([
+      ["", "line 9"],
+      ["/harness/type", "line 2"],
+      ["/mcpServers", "line 8"],
+    ]);
   });
 });
