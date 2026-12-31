@@ -302,9 +302,11 @@ test("a project that a stopped server was still registering is asked for once mo
   t3.onCall = (args) => {
     if (args[0] !== "project" || t3.calls.length > 1) return;
     t3.answer(args);
-    return fails("invalid_command");
+    return fails("Server request failed (invalid_request, trace 1).");
   };
   expect((await t3.open().start(request)).thread).toBe("mcp:1");
+  const verbs = t3.calls.map(({ args }) => args.slice(0, 2).join(" "));
+  expect(verbs.slice(0, 3)).toEqual(["project add", "project add", "thread start"]);
   expect(t3.launches()).toBe(1);
 });
 
@@ -460,9 +462,15 @@ test("a clone or a worktree that would land on a FUSE share through a link is re
 
 test("nothing starts when T3 does not take the clone as a project", async () => {
   const t3 = setup();
-  t3.onCall = (args) => (args[0] === "project" ? fails("Could not reach the server") : undefined);
-  await expect(t3.open().start(request)).rejects.toThrow("Could not reach");
-  expect(t3.launches()).toBe(0);
+  for (const [answer, tries] of [
+    ["Could not reach the server", 1],
+    ["database is locked", 5],
+  ] as const) {
+    t3.calls.length = 0;
+    t3.onCall = () => fails(answer);
+    await expect(t3.open().start(request)).rejects.toThrow(answer);
+    expect(t3.calls.map(({ args }) => args[0])).toEqual(Array(tries).fill("project"));
+  }
 });
 
 test("one clone serves a repository however its name is written, and is fetched each time", async () => {

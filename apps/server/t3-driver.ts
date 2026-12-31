@@ -85,7 +85,7 @@ export function t3Driver(
     for (let attempt = 1; ; attempt++) {
       const { code, out, err } = await run(["t3", ...args], stop, input);
       if (!code) return out;
-      if (attempt === 5 || !err.includes("database is locked"))
+      if (attempt === 5 || !/database is locked|request failed \(invalid_request/.test(err))
         throw Error(err || `t3 ${args[0]} ${args[1]} failed`);
       await sleep(ms.retry, stop);
     }
@@ -144,14 +144,10 @@ export function t3Driver(
       }
       row = runs.reserve({ item, driver: "t3", agent: agent.name, branch: branchName(workItem) });
       if (!row.thread) {
-        const prepare = async () => {
-          const project = await clone(repos, repo, remote);
-          await t3(["project", "add", "--title", repo, project]).catch((error) => {
-            if (!String(error).includes("project already exists")) throw error;
-          });
-          return project;
-        };
-        const project = await prepare().catch(prepare);
+        const project = await clone(repos, repo, remote);
+        await t3(["project", "add", "--title", repo, project]).catch((error) => {
+          if (!String(error).includes("project already exists")) throw error;
+        });
         let thread = row.started ? await find(row, project) : undefined;
         if (!thread) {
           if (!runs.launching(row.id, agent.name))
