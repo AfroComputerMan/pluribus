@@ -10,30 +10,66 @@ The GitHub adapter reads the configured checkout and any repositories added from
 
 ## Work items
 
-The server can hold the factory's own work items and move them by fixed rules. Nothing moves one yet: [ADR 0008](adr/0008-installable-factory-client.md) still holds, so the running factory plans, builds and merges.
+The server can hold the factory's own work items and move them by fixed rules. Only the [GitHub connector](#github-connector) moves one, to follow what happened on GitHub. [ADR 0008](adr/0008-installable-factory-client.md) still holds, so the running factory plans, builds and merges.
 
 [`transition(item, event, policy)`](../apps/server/work-item.ts) does no I/O. It returns the changed item or a rejection with a reason.
 
 | From | To |
 |---|---|
 | `inbox` | `ready` |
-| `ready` | `triage`, `building` |
+| `ready` | `inbox`, `triage`, `building` |
 | `triage` | `ready`, `spec`, `building` |
-| `spec` | `triage`, `building` |
+| `spec` | `ready`, `triage`, `building` |
 | `building` | `ready`, `ci-wait`, `review` |
-| `ci-wait` | `building`, `review` |
-| `review` | `building`, `ci-wait` |
+| `ci-wait` | `ready`, `building`, `review` |
+| `review` | `ready`, `building`, `ci-wait` |
 | any open stage | `cancelled` |
 | `building`, `ci-wait`, `review` | `done`, by the merge event only |
+| `done`, `cancelled` | `inbox`, by the reopen event only |
 
 - **Spec.** A kind listed in the policy's `specRequiredFor` enters `building` only with an approved spec. Only a person approves one, in the `spec` stage. Entering `spec` or `triage` again clears the approval.
-- **Done.** The merge event carries the URL of the merged PR. `done` and `cancelled` are final.
+- **Done.** The merge event carries the URL of the merged PR. Only the reopen event moves an item out of `done` or `cancelled`. It clears the approval, the PR and the flag.
 - **Waiting on you** is a flag beside the stage. Finishing the item clears it.
 - **Who.** Every event names a `human`, an `agent` or the `system`. The function trusts that name, so the caller sets it from how the request came in, never from the message's own text.
 
 [The store](../apps/server/work-item-store.ts) adds two tables to each factory's database. `work_items` holds the current state and a `version`. `work_item_events` gets one row per accepted transition, in the same transaction, and is never trimmed. A caller passes the version it read. If the item has changed since, it gets a conflict, nothing is written, and it reads the item again before deciding.
 
 Board pages receive the open items in the optional `workItems` field of a frame, again on every change. The web app does not show them yet.
+
+## GitHub connector
+
+[The connector](../apps/server/github-connector.ts) keeps work items and GitHub issues in step for the repositories added from Home. It is off until [a setting](hosting.md#follow-github) turns it on. The server's main factory stays read-only and is never served by it.
+
+`POST /webhooks/github` checks a delivery in this order:
+
+| Check | Answer |
+|---|---|
+| Over 256 KB | 413 |
+| `X-Hub-Signature-256` missing or wrong, or no secret saved | 401 |
+| No delivery id, or a body that can't be read | 400 |
+| Repository is no factory added from Home | 202, stored as rejected |
+| Delivery accepted before | 202, stored as duplicate |
+| Repository belongs to the main factory, or the App can't reach it yet | 202, stored as rejected |
+| Anything else | 202, stored as accepted |
+
+The server stores the accepted delivery and its pending issue reads (`issue_marks`) in one transaction. It returns 202 before contacting GitHub. A second transaction applies the moves and clears the marks. A restart can resume pending reads and trace failures to the original delivery ID. If storing fails, the server returns 500 so the operator can request redelivery. The `deliveries` table keeps rows for 30 days, with a limit of 1,000 rejected rows.
+
+The connector reads the current labels and pages back through label, close and reopen events in GitHub's order. A merge comes from a separate history. When timestamps tie, a merge takes precedence over a label and a reopening takes precedence over a merge.
+
+[Pure functions](../apps/server/github-events.ts) translate between labels and stages. Labels other than these five are never touched.
+
+| Item | Labels |
+|---|---|
+| `inbox`, `done`, `cancelled` | none |
+| `ready` | `ready-for-agent` |
+| `triage`, `spec`, `building`, `review` | `agent-working` |
+| `ci-wait` | `agent-working`, `ci-wait` |
+| any open stage, waiting on you | `needs-info`, or `ready-for-human` when that is already there |
+
+- **From GitHub.** A factory label on an open issue can create or revive an item. Reopening clears the old approval, PR and waiting flag even if the issue has closed again by the time the connector reads it. Closing as not planned or duplicate cancels the item, even after a merge. A merged PR can finish an item through its GitHub closing link, an `issue-<N>-…` branch or a closing keyword in its body. A later reopening or a new factory label on the open issue starts another round, even if the connector learns of the earlier merge last.
+- **To GitHub.** A move made in Pluribus changes labels only in repositories named in `GITHUB_LABEL_REPOS`. Before each write the connector checks repository access, the item version and any newer webhooks for the issue. It stores and ignores the App's own events to avoid a loop.
+- **Which side wins.** `work_item_github` records the agreed labels, item version and last issue event processed. Comparing the current labels with that record catches repository-wide label renames that leave no issue event. When both sides change, GitHub wins. A local move alone updates the labels in writable repositories.
+- **Reconcile.** At startup and hourly, the connector reads changed merges before it reads issues. It checks every open issue with a factory label, every open item's issue and any other issues updated since the last pass. Successive passes overlap by an hour. This catches missed deliveries and the App's own merges, and retries failed label writes. Only reconciliation acts on the removal of the last factory label. For an issue closed as completed, a matching merge ends the round as done. Without a merge the pass cancels the item and saves its version. A later pass can correct that cancellation if it discovers the merge. It leaves explicit local cancellations alone.
 
 ## Historical proposal, November 2026
 

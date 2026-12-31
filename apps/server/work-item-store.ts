@@ -6,7 +6,8 @@ const request = workItem.pick({ title: true, kind: true, issue: true });
 type Result = { item: WorkItem } | { rejected: string } | { conflict: true };
 type Row = Omit<WorkItem, "waitingOnYou"> & { waitingOnYou: number };
 
-export function workItems(db: Database, changed = () => {}) {
+export function workItems(db: Database, changed: (item: WorkItem) => void = () => {}) {
+  const report = (item: WorkItem) => queueMicrotask(() => changed(item));
   db.run(
     "CREATE TABLE IF NOT EXISTS work_items(id INTEGER PRIMARY KEY,title TEXT,kind TEXT,issue TEXT UNIQUE COLLATE NOCASE,stage TEXT,waitingOnYou INTEGER DEFAULT 0,specApprovedBy TEXT,pr TEXT,version INTEGER DEFAULT 1,updated TEXT)",
   );
@@ -36,6 +37,9 @@ export function workItems(db: Database, changed = () => {}) {
     },
   ).immediate;
   return {
+    get,
+    find: (issue: string) =>
+      db.query<Row, [string]>("SELECT * FROM work_items WHERE issue=?").all(issue).map(read)[0],
     open: () =>
       db
         .query<Row, []>(
@@ -49,12 +53,13 @@ export function workItems(db: Database, changed = () => {}) {
         "INSERT INTO work_items(title,kind,issue,stage,updated) VALUES(?,?,?,'inbox',?)",
         [title, kind, issue, new Date().toISOString()],
       );
-      changed();
-      return get(Number(lastInsertRowid))!;
+      const item = get(Number(lastInsertRowid))!;
+      report(item);
+      return item;
     },
     apply({ id, version }: Pick<WorkItem, "id" | "version">, event: WorkItemEvent, policy: Policy) {
       const result = save(id, version, event, policy);
-      if ("item" in result) changed();
+      if ("item" in result) report(result.item);
       return result;
     },
   };

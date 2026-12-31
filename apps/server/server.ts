@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { projects, resolveRepo } from "./projects";
 import { workItems } from "./work-item-store";
+import { githubConnector } from "./github-connector";
 import { factoryWrite } from "./factory-write";
 import { connectors } from "./connectors";
 import { grade } from "./grade";
@@ -47,6 +48,7 @@ type Hub = {
   origin: () => string;
   valid: (hash: string) => boolean;
   revoke: (hash: string) => void;
+  moved: (factory: number, item: number) => void;
 };
 function factoryScope(
   db: Database,
@@ -65,8 +67,9 @@ function factoryScope(
   let integrations: Frame["integrations"];
   db.run("CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY,text TEXT)");
   const clients = new Set<Socket>();
-  const items = workItems(db, () => {
+  const items = workItems(db, (item) => {
     for (const c of clients) if (c.data.page.startsWith("board")) sync(c);
+    if (remote) hub.moved(remote.id, item.id);
   });
   db.run("CREATE TABLE IF NOT EXISTS grades(id TEXT PRIMARY KEY,data TEXT)");
   const recent = db.query<{ seq: number; data: string }, [string, number]>(
@@ -783,6 +786,7 @@ export function start(
     icons,
     revoke,
     valid: (hash) => !!valid.get(hash, Date.now()),
+    moved: (factory, item) => void connector?.moved(factory, item),
     list: () => Array.from(scopes.values(), (scope) => scope.summary()),
     changed: () => scopes.get("main")?.notify("home"),
     origin: () => process.env.PUBLIC_SERVER_URL || (web && origin) || server.url.origin,
@@ -803,6 +807,7 @@ export function start(
   };
   const main = factoryScope(db, hub, detail, evaluate);
   scopes.set("main", main);
+  const connector = process.env.GITHUB_WEBHOOK_URL ? githubConnector(db, main.board) : undefined;
   function attach(remote: Remote) {
     const file =
       db.filename && db.filename !== ":memory:" ? db.filename + "." + remote.id : ":memory:";
@@ -815,6 +820,7 @@ export function start(
       remote,
     );
     scopes.set(String(remote.id), scope);
+    connector?.attach({ id: remote.id, repo: remote.repo, db: local, items: scope.workItems });
     let busy = false;
     async function refresh() {
       if (busy) return;
@@ -841,6 +847,8 @@ export function start(
     fetch(req, s) {
       const url = new URL(req.url);
       if (url.pathname === "/github/callback") return main.board.callback(url);
+      if (url.pathname === "/webhooks/github")
+        return connector?.receive(req) ?? new Response(null, { status: 404 });
       if (url.pathname !== "/socket") return web?.(req) ?? new Response(null, { status: 404 });
       const from = req.headers.get("origin");
       if (
@@ -898,6 +906,7 @@ export function start(
     stale: main.stale,
     refreshFactories: () => {
       for (const refresh of refreshers) void refresh();
+      void connector?.tick();
     },
     pair: (ttl = 300000) => grant(1, ttl),
     revoke(token?: string) {

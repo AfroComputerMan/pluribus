@@ -4,15 +4,20 @@ import { repoName, type Action, type Workspace, type Frame, type Run } from "../
 
 type Task = Workspace["tasks"][number];
 type Project = Workspace["projects"][number];
-type Credentials = { appId: number; privateKey: string; slug: string };
-async function github(path: string, token?: string, body?: object) {
+type Credentials = {
+  appId: number;
+  privateKey: string;
+  slug: string;
+  webhookSecret?: string | null;
+};
+async function github(path: string, token?: string, body?: object, method = body ? "POST" : "GET") {
   const response = await fetch("https://api.github.com" + path, {
     headers: {
       Accept: "application/vnd.github+json",
       ...(token ? { Authorization: "Bearer " + token } : {}),
       "Content-Type": "application/json",
     },
-    method: body ? "POST" : "GET",
+    method,
     body: body ? JSON.stringify(body) : undefined,
     redirect: "error",
     signal: AbortSignal.timeout(15000),
@@ -49,7 +54,11 @@ export async function checkTarget(
   for (const name of protectedRepos)
     if ((await lookup(name)).id === id) throw Error("Read-only repository");
 }
-export function projects(db: Database, repository = process.env.GITHUB_APP_REPOSITORY) {
+export function projects(
+  db: Database,
+  repository = process.env.GITHUB_APP_REPOSITORY,
+  hook = process.env.GITHUB_WEBHOOK_URL,
+) {
   if (repository && !repoName.test(repository))
     throw Error("Expected GITHUB_APP_REPOSITORY=organization/repository");
   const [owner, repo] = repository?.split("/") ?? [];
@@ -91,6 +100,43 @@ export function projects(db: Database, repository = process.env.GITHUB_APP_REPOS
     await checkTarget(guard, repo, installation.id);
     if (guard !== protectedRepos || !permitted(repo) || connected.get(repo) !== installation)
       throw Error("Repository access changed");
+  }
+  async function installationToken(
+    { installation, id }: Installation,
+    permissions: Record<string, string>,
+  ) {
+    const { token } = await createAppAuth(app!)({
+      type: "installation",
+      installationId: installation,
+      repositoryIds: [id],
+      permissions,
+    });
+    return token;
+  }
+  const installed = (id: number) =>
+    [...connected].find(([repo, installation]) => installation.id === id && permitted(repo));
+  async function connect(id: number, issues: "read" | "write") {
+    const found = installed(id);
+    if (!app || !found) throw Error("GitHub App not installed");
+    const [repo, installation] = found;
+    await authorize(repo, installation);
+    const token = await installationToken(installation, { issues, pull_requests: "read" });
+    return {
+      async read(query: string, variables: object) {
+        const [owner, name] = repo.split("/");
+        const { data, errors } = await github("/graphql", token, {
+          query,
+          variables: { owner, name, ...variables },
+        });
+        if (errors || data?.repository?.databaseId !== id) throw Error("GitHub read failed");
+        return data.repository;
+      },
+      async write(current: () => boolean, method: "POST" | "DELETE", path: string, body?: object) {
+        await authorize(repo, installation);
+        if (!current()) throw Error("The issue changed meanwhile");
+        return await github("/repos/" + repo + path, token, body, method);
+      },
+    };
   }
   const tasks = () =>
     db
@@ -160,7 +206,7 @@ export function projects(db: Database, repository = process.env.GITHUB_APP_REPOS
     };
   }
   async function refresh() {
-    if (loading) return;
+    if (loading) return false;
     loading = true;
 
     warning = undefined;
@@ -176,6 +222,7 @@ export function projects(db: Database, repository = process.env.GITHUB_APP_REPOS
         else repositories = names.trim().split("\n").filter(Boolean);
       }
       if (app) {
+        const guard = protectedRepos;
         const auth = createAppAuth(app);
         const jwt = await auth({ type: "app" });
         const next = new Map<string, Installation>();
@@ -205,7 +252,13 @@ export function projects(db: Database, repository = process.env.GITHUB_APP_REPOS
                   !r.archived
                 ) {
                   const target = repository ?? r.full_name;
-                  await checkTarget(protectedRepos, target, r.id);
+                  try {
+                    await checkTarget(guard, target, r.id);
+                  } catch (error) {
+                    if (repository || (error as Error).message !== "Read-only repository")
+                      throw error;
+                    continue;
+                  }
                   next.set(target, { installation: installation.id, id: r.id });
                 }
               if (repositories.length < 100) break;
@@ -213,6 +266,7 @@ export function projects(db: Database, repository = process.env.GITHUB_APP_REPOS
           }
           if (installs.length < 100) break;
         }
+        if (guard !== protectedRepos) return false;
         connected = next;
         if (
           repository &&
@@ -221,9 +275,11 @@ export function projects(db: Database, repository = process.env.GITHUB_APP_REPOS
         )
           db.run("INSERT OR IGNORE INTO projects(name,repo) VALUES(?,?)", [repository, repository]);
       }
+      return true;
     } catch {
       connected.clear();
       warning = "Unable to verify GitHub repositories. Issue publishing is disabled.";
+      return false;
     } finally {
       loading = false;
     }
@@ -237,14 +293,32 @@ export function projects(db: Database, repository = process.env.GITHUB_APP_REPOS
       state,
       repository,
       manifest: JSON.stringify({
-        name: "Pluribus-" + state.slice(0, 8),
+        name: hook ? "pluribus-factory" : "Pluribus-" + state.slice(0, 8),
         url: origin,
         redirect_url: origin + "/github/callback",
         ...(repository ? { setup_url: origin + "/?installed=github#settings" } : {}),
         public: false,
-        hook_attributes: { active: false, url: origin + "/github/webhook" },
-        default_permissions: { issues: "write" },
-        default_events: [],
+        hook_attributes: { active: !!hook, url: hook || origin + "/github/webhook" },
+        default_permissions: hook
+          ? {
+              contents: "write",
+              issues: "write",
+              pull_requests: "write",
+              checks: "read",
+              actions: "read",
+              metadata: "read",
+            }
+          : { issues: "write" },
+        default_events: hook
+          ? [
+              "issues",
+              "issue_comment",
+              "pull_request",
+              "pull_request_review",
+              "check_suite",
+              "workflow_run",
+            ]
+          : [],
       }),
     };
   }
@@ -275,7 +349,12 @@ export function projects(db: Database, repository = process.env.GITHUB_APP_REPOS
         (repository && data.owner?.login?.toLowerCase() !== owner.toLowerCase())
       )
         throw Error();
-      const credentials = { appId: data.id, privateKey: data.pem, slug: data.slug };
+      const credentials = {
+        appId: data.id,
+        privateKey: data.pem,
+        slug: data.slug,
+        webhookSecret: data.webhook_secret,
+      };
       db.run("INSERT INTO github_app VALUES(1,?)", [JSON.stringify(credentials)]);
       app = credentials;
       return new Response(null, {
@@ -360,13 +439,7 @@ export function projects(db: Database, repository = process.env.GITHUB_APP_REPOS
           try {
             const installation = connected.get(p.repo);
             if (!app || !installation || !permitted(p.repo)) throw Error();
-            const auth = createAppAuth(app);
-            const { token } = await auth({
-              type: "installation",
-              installationId: installation.installation,
-              repositoryIds: [installation.id],
-              permissions: { issues: "write" },
-            });
+            const token = await installationToken(installation, { issues: "write" });
             await authorize(p.repo, installation);
             if (!permitted(p.repo) || !list().some((row) => row.id === p.id && row.github))
               throw Error();
@@ -418,6 +491,10 @@ export function projects(db: Database, repository = process.env.GITHUB_APP_REPOS
     perform,
     registration,
     callback,
+    installed: (id: number) => installed(id)?.[0],
+    connect,
+    login: () => app && app.slug + "[bot]",
+    webhookSecret: () => process.env.GITHUB_WEBHOOK_SECRET || app?.webhookSecret,
     protect(repos: string[]) {
       const names = [...new Set(repos)];
       if (JSON.stringify(names) !== JSON.stringify(protectedRepos)) {
