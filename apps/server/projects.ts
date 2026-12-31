@@ -243,7 +243,7 @@ export function projects(db: Database, repository = process.env.GITHUB_APP_REPOS
         redirect_url: origin + "/github/callback",
         ...(repository ? { setup_url: origin + "/?installed=github#settings" } : {}),
         public: false,
-        hook_attributes: { active: false },
+        hook_attributes: { active: false, url: origin + "/github/webhook" },
         default_permissions: { issues: "write" },
         default_events: [],
       }),

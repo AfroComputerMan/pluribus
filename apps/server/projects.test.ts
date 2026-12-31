@@ -81,6 +81,8 @@ test("private organization registration targets one repository and rejects an un
   expect(reg.repository).toBe("orchard/shop");
   expect(JSON.parse(reg.manifest)).toMatchObject({
     public: false,
+    url: "https://board.example",
+    hook_attributes: { active: false, url: "https://board.example/github/webhook" },
     default_permissions: { issues: "write" },
     setup_url: "https://board.example/?installed=github#settings",
     redirect_url: "https://board.example/github/callback",
