@@ -1,3 +1,6 @@
+import { loadDefinition } from "../../packages/definition";
+import { detail as githubDetail, readFactory } from "./github-factory";
+import { readFileSync, existsSync } from "node:fs";
 import { designImages } from "./design";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -7,10 +10,18 @@ import { connectors } from "./connectors";
 import { grade } from "./grade";
 import { Database } from "bun:sqlite";
 import type { ServerWebSocket } from "bun";
-import { factory, request, type Factory, type Frame, type Run } from "../../packages/protocol";
+import {
+  factory,
+  request,
+  type FactorySummary,
+  type Factory,
+  type Frame,
+  type Run,
+} from "../../packages/protocol";
 import { randomBytes, createHash } from "node:crypto";
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 type Client = {
+  scope: string;
   error?: string;
   sent?: string;
   posting?: boolean;
@@ -24,18 +35,25 @@ type Socket = ServerWebSocket<Client>;
 export function send(ws: Pick<Socket, "send" | "close">, data: string) {
   if (ws.send(data) <= 0) ws.close(1013, "Reconnect to catch up");
 }
-export function start(
+type Remote = { id: number; name: string; repo: string };
+type Hub = {
+  db: Database;
+  icons: Record<string, string>;
+  list: () => FactorySummary[];
+  changed: () => void;
+  add: (input: { repo: string; name: string }, hash: string) => Promise<void>;
+  origin: () => string;
+  valid: (hash: string) => boolean;
+  revoke: (hash: string) => void;
+};
+function factoryScope(
   db: Database,
-  port: number,
-  web?: (req: Request) => Response,
-  origin?: string,
-  detail?: (run: Run) => Promise<Run>,
-  evaluate = grade,
+  hub: Hub,
+  detail: ((run: Run) => Promise<Run>) | undefined,
+  evaluate: typeof grade,
+  remote?: Remote,
 ) {
   db.run("CREATE TABLE IF NOT EXISTS identity(id TEXT PRIMARY KEY)");
-  db.run(
-    "CREATE TABLE IF NOT EXISTS access(hash TEXT PRIMARY KEY, expires INTEGER, pairing INTEGER)",
-  );
   db.run("CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, page TEXT, data TEXT)");
   db.run("CREATE INDEX IF NOT EXISTS by_page ON events(page,seq)");
   if (!db.query("SELECT id FROM identity").get())
@@ -45,25 +63,7 @@ export function start(
   let integrations: Frame["integrations"];
   db.run("CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY,text TEXT)");
   const clients = new Set<Socket>();
-  function grant(pairing: number, ttl: number) {
-    db.run("DELETE FROM access WHERE expires<=?", [Date.now()]);
-    const token = randomBytes(pairing ? 12 : 32).toString("base64url");
-    db.run("INSERT INTO access VALUES(?,?,?)", [digest(token), Date.now() + ttl, pairing]);
-    return token;
-  }
-  db.run("CREATE TABLE IF NOT EXISTS devices(hash TEXT PRIMARY KEY,name TEXT)");
-  if (!db.query("SELECT 1 FROM pragma_table_info('devices') WHERE name='seen'").get())
-    db.run("ALTER TABLE devices ADD COLUMN seen INTEGER");
   db.run("CREATE TABLE IF NOT EXISTS grades(id TEXT PRIMARY KEY,data TEXT)");
-  function revoke(hash: string | null) {
-    db.run("DELETE FROM access WHERE ? IS NULL OR hash=?", [hash, hash]);
-    db.run("DELETE FROM devices WHERE hash NOT IN (SELECT hash FROM access)");
-    for (const ws of clients) if (!hash || ws.data.hash === hash) ws.close(4401);
-    notify("settings");
-  }
-  const valid = db.query<{ pairing: number }, [string, number]>(
-    "SELECT pairing FROM access WHERE hash=? AND expires>?",
-  );
   const recent = db.query<{ seq: number; data: string }, [string, number]>(
     "SELECT seq,data FROM events WHERE page=? AND seq>? ORDER BY seq LIMIT 101",
   );
@@ -92,7 +92,7 @@ export function start(
   const sessions = process.env.FACTORY_SESSIONS ?? join(homedir(), ".omp/factory-sessions");
   async function gallery(page: string, index?: number) {
     const r = current.get(page)?.runs[0];
-    if (!process.env.FACTORY_PATH || r?.type !== "Design") return;
+    if (remote || !process.env.FACTORY_PATH || r?.type !== "Design") return;
     if (index === undefined && rendering.has(page)) return;
     if (index === undefined) rendering.add(page);
     const files = await designImages(sessions, r.id, index).finally(() => {
@@ -140,7 +140,10 @@ export function start(
     }
   }
   function stale() {
+    if (!ready)
+      publish({ name: remote?.name ?? "Factory", stages: [], edges: [], runs: [] }, false);
     offline = true;
+    hub.changed();
     board.protect([]);
     for (const ws of clients) sync(ws);
   }
@@ -177,6 +180,7 @@ export function start(
   }
   let protectedRepos: string[] = [];
   const enabled = () =>
+    !remote &&
     process.env.FACTORY_WRITES === "1" &&
     !offline &&
     !!process.env.FACTORY_PATH &&
@@ -189,14 +193,10 @@ export function start(
     try {
       if (!enabled()) throw Error("Factory writes disabled.");
       const repos = protectedRepos;
-      const allowed = () => repos === protectedRepos && enabled() && !!valid.get(hash, Date.now());
+      const allowed = () => repos === protectedRepos && enabled() && hub.valid(hash);
       const targets = await Promise.all(repos.map(resolveRepo)).catch(() => []);
       const target = targets.at(-1);
-      if (
-        !target ||
-        !targets.slice(0, -1).some((r) => r.id === target.id) ||
-        !allowed()
-      )
+      if (!target || !targets.slice(0, -1).some((r) => r.id === target.id) || !allowed())
         throw Error("Unable to verify the factory repository.");
       const sent = await factoryWrite(target, action, allowed);
       if (ws.data.page === page) ws.data.sent = sent;
@@ -214,7 +214,7 @@ export function start(
   }
   function sync(ws: Socket, token?: string, pong?: number, preview?: string) {
     const { page, since, hash } = ws.data;
-    if (!valid.get(hash, Date.now())) return ws.close(4401);
+    if (!hub.valid(hash)) return ws.close(4401);
 
     const view = current.get(page.startsWith("self-improvement/") ? "self-improvement" : page) ?? {
       ...current.get("runs")!,
@@ -224,7 +224,7 @@ export function start(
     if (offline) meta.warning = "Source offline. Showing the last saved view.";
     const devices =
       page === "settings"
-        ? db
+        ? hub.db
             .query<
               { id: number; name: string; expires: number; current: number; seen: number | null },
               [string, number]
@@ -317,6 +317,8 @@ export function start(
         meta,
         token,
         devices,
+        factories: page === "home" || page === "settings" ? hub.list() : undefined,
+        icons: page === "home" ? hub.icons : undefined,
         factoryWrites: enabled(),
         sent: ws.data.sent,
         workspace,
@@ -361,7 +363,7 @@ export function start(
     const first = !source;
     source = input;
     const names =
-      !live || !input.definition?.repositories.length || input.definition.warning
+      remote || !live || !input.definition?.repositories.length || input.definition.warning
         ? []
         : [
             ...input.definition.repositories,
@@ -371,7 +373,7 @@ export function start(
           ];
     if (JSON.stringify(names) !== JSON.stringify(protectedRepos)) protectedRepos = names;
     const protectionChanged = board.protect(names);
-    if (first || protectionChanged)
+    if (!remote && (first || protectionChanged))
       void board.refresh().then(() => {
         for (const c of clients)
           if (["home", "settings", "board"].includes(c.data.page.split("/")[0])) sync(c);
@@ -529,6 +531,7 @@ export function start(
     if ([...clients].some((c) => c.data.page.startsWith("board"))) refreshCards();
     const recovering = live && offline;
     if (live) offline = false;
+    if (remote && (recovering || changed.has("runs") || changed.has("metrics"))) hub.changed();
     for (const ws of clients) {
       if (
         recovering ||
@@ -542,12 +545,282 @@ export function start(
       if (ws.data.page.startsWith("run/") && grading !== ws.data.page) void expand(ws.data.page);
     }
   }
+  function receive(ws: Socket, a: ReturnType<typeof request.parse>, token?: string) {
+    const { page, hash } = ws.data;
+    clients.add(ws);
+
+    if (!a.heartbeat) ws.data.sent = undefined;
+    if (!token && a.onboard && page === "home" && !remote) {
+      void hub.add(a.onboard, hash).catch(() => {
+        ws.data.error =
+          "Could not add factory. Check GitHub access and whether this repository is already connected.";
+        if (clients.has(ws)) sync(ws);
+      });
+      return;
+    }
+    if (!token && a.factoryTask) {
+      if (page !== "board" || !enabled()) {
+        ws.data.error = "Factory writes disabled.";
+        sync(ws);
+        return;
+      }
+      void post(ws, { kind: "issue", ...a.factoryTask });
+      return;
+    }
+    if (!token && a.image !== undefined && page.startsWith("run/")) {
+      void gallery(page, a.image).then((image) => {
+        if (ws.data.page === page && clients.has(ws)) {
+          if (!image) ws.data.error = "Image unavailable";
+          sync(ws, undefined, undefined, image);
+        }
+      });
+      return;
+    }
+    if (!token && a.heartbeat) {
+      send(ws, JSON.stringify({ heartbeat: true }));
+      return;
+    }
+    if (!token && a.work) {
+      if (
+        ("run" in a.work && a.work.run && !current.get("run/" + a.work.run)?.runs.length) ||
+        (!source && a.work.kind !== "update")
+      ) {
+        ws.data.error = "Wait for the factory to load.";
+        sync(ws);
+        return;
+      }
+      if (a.work.kind === "register") {
+        if (remote) {
+          ws.data.error = "Use global settings to register GitHub.";
+          return sync(ws);
+        }
+        try {
+          ws.data.registration = board.registration(hub.origin(), () => hub.valid(hash));
+        } catch {
+          ws.data.error = "GitHub App already registered.";
+        }
+        sync(ws);
+      } else {
+        void board
+          .perform(
+            a.work,
+            a.work.kind === "move" ? current.get("run/" + a.work.run)?.runs[0] : undefined,
+          )
+          .then((id) => {
+            if (id) ws.data.lastTask = id;
+            for (const c of clients)
+              if (c === ws || c.data.page.startsWith("board") || a.work?.kind !== "move") sync(c);
+          })
+          .catch((e) => {
+            ws.data.error =
+              e.message === "Status changed"
+                ? "Status changed on another device. Review the move and try again."
+                : "Could not save. Check the name and repository access.";
+            sync(ws);
+          });
+      }
+      return;
+    }
+    if (!token && a.draft) {
+      const r = current.get(page)?.runs[0];
+      if (
+        page !== "run/" + a.draft.id ||
+        !r?.waiting ||
+        !r.questionId ||
+        r.questionId !== a.draft.questionId
+      ) {
+        ws.data.error = "The question changed. Your text was not saved.";
+        sync(ws);
+        return;
+      }
+      db.run("INSERT OR REPLACE INTO drafts VALUES(?,?)", [draftId(page), a.draft.text]);
+      if (a.draft.send) {
+        const gate = r.events.findLast((e) => e.gate && e.at === r.waitingSince);
+        if (!enabled() || !gate) {
+          ws.data.error = "Factory sending disabled or question unavailable.";
+          sync(ws);
+          return;
+        }
+        void post(ws, {
+          kind: "answer",
+          issue: Number(r.id),
+          questionId: r.questionId,
+          question: gate.text,
+          answer: a.draft.text,
+        });
+      } else notify(page);
+      return;
+    }
+    if (!token && page === "connectors" && (a.add || a.check || a.remove) && source) {
+      void connectors(process.env.CONNECTOR_DIR, source, a)
+        .then((rows) => {
+          integrations = rows;
+          notify(page);
+        })
+        .catch(() => {
+          ws.data.error =
+            "Connector unavailable. Use a unique name and a public HTTPS endpoint without credentials.";
+          sync(ws);
+        });
+      return;
+    }
+    if (a.revoke && page === "settings") {
+      const target = hub.db
+        .query<{ hash: string }, [number]>("SELECT hash FROM access WHERE rowid=? AND pairing=0")
+        .get(a.revoke);
+      if (target) hub.revoke(target.hash);
+      return;
+    }
+    sync(ws, token, a.ping);
+    if (page.startsWith("board")) refreshCards();
+    if (page.startsWith("run/")) {
+      if (!a.ping) void gallery(page);
+      if (a.grade === page.slice(4)) void judge(page);
+      else if (!a.ping) void expand(page);
+    }
+  }
+  function summary(): FactorySummary {
+    const runs = current.get("runs");
+    const repo =
+      remote?.repo ??
+      (runs?.newIssue
+        ? new URL(runs.newIssue).pathname.split("/").slice(1, 3).join("/")
+        : current.get("definition")?.definition?.repositories[0]);
+    const open = runs?.runs.filter((r) => !r.merged && !r.parked && !r.waiting) ?? [];
+    const queued = open.filter((r) => r.stage === "Queued").length;
+    return {
+      id: remote ? String(remote.id) : "main",
+      name: remote?.name ?? runs?.name ?? "Factory",
+      repo,
+      sample: !remote && !process.env.FACTORY_PATH,
+      updated: runs?.updated,
+      warning: offline ? "Offline" : runs?.warning,
+      active: open.length - queued,
+      queued,
+      waiting: runs?.runs.filter((r) => r.waiting).length ?? 0,
+      merged:
+        current
+          .get("metrics")
+          ?.runs.filter((r) => r.merged && Date.parse(r.merged) >= Date.now() - 30 * 86400000)
+          .length ?? 0,
+    };
+  }
+  return { publish, stale, summary, clients, notify, receive, board, ready: () => ready };
+}
+export function start(
+  db: Database,
+  port: number,
+  web?: (req: Request) => Response,
+  origin?: string,
+  detail?: (run: Run) => Promise<Run>,
+  evaluate = grade,
+) {
+  db.run(
+    "CREATE TABLE IF NOT EXISTS access(hash TEXT PRIMARY KEY, expires INTEGER, pairing INTEGER)",
+  );
+  function grant(pairing: number, ttl: number) {
+    db.run("DELETE FROM access WHERE expires<=?", [Date.now()]);
+    const token = randomBytes(pairing ? 12 : 32).toString("base64url");
+    db.run("INSERT INTO access VALUES(?,?,?)", [digest(token), Date.now() + ttl, pairing]);
+    return token;
+  }
+  db.run("CREATE TABLE IF NOT EXISTS devices(hash TEXT PRIMARY KEY,name TEXT)");
+  if (!db.query("SELECT 1 FROM pragma_table_info('devices') WHERE name='seen'").get())
+    db.run("ALTER TABLE devices ADD COLUMN seen INTEGER");
+  function revoke(hash: string | null) {
+    db.run("DELETE FROM access WHERE ? IS NULL OR hash=?", [hash, hash]);
+    db.run("DELETE FROM devices WHERE hash NOT IN (SELECT hash FROM access)");
+    for (const scope of scopes.values())
+      for (const ws of scope.clients) if (!hash || ws.data.hash === hash) ws.close(4401);
+    for (const scope of scopes.values()) scope.notify("settings");
+  }
+  const valid = db.query<{ pairing: number }, [string, number]>(
+    "SELECT pairing FROM access WHERE hash=? AND expires>?",
+  );
+
+  const scopes = new Map<string, ReturnType<typeof factoryScope>>();
+  const refreshers = new Set<() => Promise<void>>();
+  db.run(
+    "CREATE TABLE IF NOT EXISTS factories(id INTEGER PRIMARY KEY, name TEXT, repo TEXT UNIQUE COLLATE NOCASE)",
+  );
+  const config = join(homedir(), ".local/share/pluribus/config");
+  const iconPath = join(config, "icons.json");
+  const icons: Record<string, string> = {};
+  if (existsSync(iconPath)) {
+    try {
+      for (const [key, value] of Object.entries(JSON.parse(readFileSync(iconPath, "utf8"))))
+        if (
+          typeof value === "string" &&
+          /^data:image\/(png|webp);base64,[a-z0-9+/=]{1,32768}$/i.test(value)
+        )
+          icons[key.toLowerCase()] = value;
+    } catch {
+      console.warn("Unable to load project icons. Check icons.json.");
+    }
+  }
+  const hub: Hub = {
+    db,
+    icons,
+    revoke,
+    valid: (hash) => !!valid.get(hash, Date.now()),
+    list: () => Array.from(scopes.values(), (scope) => scope.summary()),
+    changed: () => scopes.get("main")?.notify("home"),
+    origin: () => process.env.PUBLIC_SERVER_URL || (web && origin) || server.url.origin,
+    async add({ repo, name }, hash) {
+      const target = await resolveRepo(repo);
+      const primary = main.summary().repo;
+      if (
+        primary &&
+        (primary.toLowerCase() === target.repo.toLowerCase() ||
+          (process.env.FACTORY_PATH && (await resolveRepo(primary)).id === target.id))
+      )
+        throw Error();
+      if (!hub.valid(hash) || repo.toLowerCase() !== target.repo.toLowerCase()) throw Error();
+      db.run("INSERT INTO factories(id,name,repo) VALUES (?,?,?)", [target.id, name, target.repo]);
+      attach({ ...target, name });
+      hub.changed();
+    },
+  };
+  const main = factoryScope(db, hub, detail, evaluate);
+  scopes.set("main", main);
+  function attach(remote: Remote) {
+    const file =
+      db.filename && db.filename !== ":memory:" ? db.filename + "." + remote.id : ":memory:";
+    const local = new Database(file, { create: true });
+    const scope = factoryScope(
+      local,
+      hub,
+      (r) => githubDetail(remote.repo, local, r),
+      evaluate,
+      remote,
+    );
+    scopes.set(String(remote.id), scope);
+    let busy = false;
+    async function refresh() {
+      if (busy) return;
+      busy = true;
+      try {
+        const data = await readFactory(remote, local);
+        const definition = join(config, String(remote.id));
+        if (existsSync(definition)) data.definition = loadDefinition(definition, local);
+        scope.publish({ ...data, name: remote.name });
+      } catch {
+        scope.stale();
+      } finally {
+        busy = false;
+      }
+    }
+    refreshers.add(refresh);
+    void refresh();
+  }
+  for (const remote of db.query<Remote, []>("SELECT * FROM factories ORDER BY name").all())
+    attach(remote);
   const server = Bun.serve<Client>({
     hostname: "127.0.0.1",
     port,
     fetch(req, s) {
       const url = new URL(req.url);
-      if (url.pathname === "/github/callback") return board.callback(url);
+      if (url.pathname === "/github/callback") return main.board.callback(url);
       if (url.pathname !== "/socket") return web?.(req) ?? new Response(null, { status: 404 });
       const from = req.headers.get("origin");
       if (
@@ -556,7 +829,8 @@ export function start(
         (!origin || from !== origin)
       )
         return new Response(null, { status: 403 });
-      if (s.upgrade(req, { data: { page: "", hash: "" } })) return;
+      const scope = url.searchParams.get("factory") ?? "main";
+      if (s.upgrade(req, { data: { scope, page: "", hash: "" } })) return;
       return new Response(null, { status: 400 });
     },
     websocket: {
@@ -573,10 +847,12 @@ export function start(
         const parsed = request.safeParse(raw);
         if (!parsed.success) return ws.close(4400);
         const { page, key, since } = parsed.data;
-        if (!ready) return ws.close(1013);
         const hash = digest(key);
         const auth = valid.get(hash, Date.now());
         if (!auth) return ws.close(4401);
+        const scope = scopes.get(ws.data.scope);
+        if (!scope) return ws.close(4404);
+        if (!scope.ready()) return ws.close(1013);
         let token;
         if (auth.pairing) {
           db.run("DELETE FROM access WHERE hash=?", [hash]);
@@ -587,142 +863,21 @@ export function start(
           "INSERT INTO devices(hash,name,seen) VALUES(?,?,?) ON CONFLICT(hash) DO UPDATE SET name=excluded.name,seen=excluded.seen WHERE seen IS NULL OR seen < excluded.seen-30000",
           [ws.data.hash, parsed.data.device || "Browser", Date.now()],
         );
-        if (token) notify("settings");
-        clients.add(ws);
-        const a = parsed.data;
-        if (!a.heartbeat) ws.data.sent = undefined;
-        if (!token && a.factoryTask) {
-          if (page !== "board" || !enabled()) {
-            ws.data.error = "Factory writes disabled.";
-            sync(ws);
-            return;
-          }
-          void post(ws, { kind: "issue", ...a.factoryTask });
-          return;
-        }
-        if (!token && a.image !== undefined && page.startsWith("run/")) {
-          void gallery(page, a.image).then((image) => {
-            if (ws.data.page === page && clients.has(ws)) {
-              if (!image) ws.data.error = "Image unavailable";
-              sync(ws, undefined, undefined, image);
-            }
-          });
-          return;
-        }
-        if (!token && a.heartbeat) {
-          send(ws, JSON.stringify({ heartbeat: true }));
-          return;
-        }
-        if (!token && a.work) {
-          if (
-            ("run" in a.work && a.work.run && !current.get("run/" + a.work.run)?.runs.length) ||
-            (!source && a.work.kind !== "update")
-          ) {
-            ws.data.error = "Wait for the factory to load.";
-            sync(ws);
-            return;
-          }
-          if (a.work.kind === "register") {
-            try {
-              ws.data.registration = board.registration(
-                process.env.PUBLIC_SERVER_URL || (web && origin) || server.url.origin,
-                () => !!valid.get(hash, Date.now()),
-              );
-            } catch {
-              ws.data.error = "GitHub App already registered.";
-            }
-            sync(ws);
-          } else {
-            void board
-              .perform(
-                a.work,
-                a.work.kind === "move" ? current.get("run/" + a.work.run)?.runs[0] : undefined,
-              )
-              .then((id) => {
-                if (id) ws.data.lastTask = id;
-                for (const c of clients)
-                  if (c === ws || c.data.page.startsWith("board") || a.work?.kind !== "move")
-                    sync(c);
-              })
-              .catch((e) => {
-                ws.data.error =
-                  e.message === "Status changed"
-                    ? "Status changed on another device. Review the move and try again."
-                    : "Could not save. Check the name and repository access.";
-                sync(ws);
-              });
-          }
-          return;
-        }
-        if (!token && a.draft) {
-          const r = current.get(page)?.runs[0];
-          if (
-            page !== "run/" + a.draft.id ||
-            !r?.waiting ||
-            !r.questionId ||
-            r.questionId !== a.draft.questionId
-          ) {
-            ws.data.error = "The question changed. Your text was not saved.";
-            sync(ws);
-            return;
-          }
-          db.run("INSERT OR REPLACE INTO drafts VALUES(?,?)", [draftId(page), a.draft.text]);
-          if (a.draft.send) {
-            const gate = r.events.findLast((e) => e.gate && e.at === r.waitingSince);
-            if (!enabled() || !gate) {
-              ws.data.error = "Factory sending disabled or question unavailable.";
-              sync(ws);
-              return;
-            }
-            void post(ws, {
-              kind: "answer",
-              issue: Number(r.id),
-              questionId: r.questionId,
-              question: gate.text,
-              answer: a.draft.text,
-            });
-          } else notify(page);
-          return;
-        }
-        if (!token && page === "connectors" && (a.add || a.check || a.remove) && source) {
-          void connectors(process.env.CONNECTOR_DIR, source, a)
-            .then((rows) => {
-              integrations = rows;
-              notify(page);
-            })
-            .catch(() => {
-              ws.data.error =
-                "Connector unavailable. Use a unique name and a public HTTPS endpoint without credentials.";
-              sync(ws);
-            });
-          return;
-        }
-        if (parsed.data.revoke && page === "settings") {
-          const target = db
-            .query<{ hash: string }, [number]>(
-              "SELECT hash FROM access WHERE rowid=? AND pairing=0",
-            )
-            .get(parsed.data.revoke);
-          if (target) revoke(target.hash);
-          return;
-        }
-        sync(ws, token, parsed.data.ping);
-        if (page.startsWith("board")) refreshCards();
-        if (page.startsWith("run/")) {
-          if (!parsed.data.ping) void gallery(page);
-          if (parsed.data.grade === page.slice(4)) void judge(page);
-          else if (!parsed.data.ping) void expand(page);
-        }
+        if (token) scope.notify("settings");
+        scope.receive(ws, parsed.data, token);
       },
       close(ws) {
-        clients.delete(ws);
+        scopes.get(ws.data.scope)?.clients.delete(ws);
       },
     },
   });
   return {
     server,
-    publish,
-    stale,
+    publish: main.publish,
+    stale: main.stale,
+    refreshFactories: () => {
+      for (const refresh of refreshers) void refresh();
+    },
     pair: (ttl = 300000) => grant(1, ttl),
     revoke(token?: string) {
       revoke(token ? digest(token) : null);

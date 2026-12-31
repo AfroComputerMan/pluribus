@@ -157,7 +157,21 @@ const work = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("refresh") }),
   z.object({ kind: z.literal("register") }),
 ]);
+export const factorySummary = z.object({
+  id: str,
+  name: str,
+  repo: str.optional(),
+  sample: z.boolean(),
+  updated: str.optional(),
+  warning: str.optional(),
+  active: z.number(),
+  waiting: z.number(),
+  merged: z.number(),
+  queued: z.number(),
+});
+export type FactorySummary = z.infer<typeof factorySummary>;
 const actions = z.object({
+  onboard: z.object({ repo: str.regex(repoName), name: label }).optional(),
   image: z.number().int().min(0).max(23).optional(),
   work: work.optional(),
   draft: z
@@ -192,6 +206,8 @@ export const request = actions.extend({
 export const frame = cursor.extend({
   v: z.literal(1),
   page: str,
+  factories: z.array(factorySummary).optional(),
+  icons: z.record(str, str).optional(),
   factoryWrites: z.boolean().optional(),
   sent: web.optional(),
   preview: str.regex(/^data:image\/webp;base64,/).optional(),

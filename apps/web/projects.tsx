@@ -41,8 +41,53 @@ type Props = { data: Frame; action: (a: Action) => void };
 type Project = Workspace["projects"][number];
 const taskLink = (id: number) => "#board/" + id;
 
-function GithubSetup({ data, action }: Props) {
+export function repositoryName(query: string) {
+  return query
+    .trim()
+    .replace(/^https:\/\/github\.com\//i, "")
+    .replace(/\/$/, "")
+    .replace(/\.git$/, "");
+}
+export function RepositoryField({
+  query,
+  choose,
+  repos,
+  required,
+}: {
+  query: string;
+  choose: (value: string) => void;
+  repos: string[];
+  required?: boolean;
+}) {
+  return (
+    <>
+      <label>
+        GitHub repository{!required && " (optional)"}
+        <input
+          list="project-repositories"
+          required={required}
+          placeholder="Search or paste a GitHub URL"
+          autoCapitalize="none"
+          spellCheck={false}
+          value={query}
+          onChange={(e) => choose(e.target.value)}
+        />
+        <datalist id="project-repositories">
+          {repos.map((r) => (
+            <option key={r} value={r} />
+          ))}
+        </datalist>
+      </label>
+      {query.trim() && !repoName.test(repositoryName(query)) && (
+        <small>Use owner/repository or a GitHub repository URL.</small>
+      )}
+    </>
+  );
+}
+export function GithubSetup({ data, action }: Props) {
   const w = data.workspace!;
+  if (new URLSearchParams(location.search).get("factory")?.match(/^\d+$/))
+    return <a href="?global#settings">Global GitHub settings</a>;
   const reg = w.registration;
   const org = reg?.repository?.split("/")[0];
   const base = org
@@ -361,11 +406,7 @@ export function Projects(props: Props) {
   const destination = project ?? w?.projects[0];
   const [panel, show] = useState<"project" | "task" | "setup">();
   const [query, choose] = useState("");
-  const repo = query
-    .trim()
-    .replace(/^https:\/\/github\.com\//i, "")
-    .replace(/\/$/, "")
-    .replace(/\.git$/, "");
+  const repo = repositoryName(query);
   const suggested = repoName.test(repo) ? repo.split("/")[1] : "";
   const [pending, wait] = useState<{
     before: Workspace;
@@ -484,7 +525,11 @@ export function Projects(props: Props) {
             </a>
             {w.projects.map((p) => (
               <a key={p.id} href="#board" onClick={() => pick(p.id)}>
-                <Folder />
+                {data.icons?.[p.repo.toLowerCase()] ? (
+                  <img width="24" height="24" alt="" src={data.icons[p.repo.toLowerCase()]} />
+                ) : (
+                  <Folder />
+                )}
                 <div className="space">
                   <b className="truncate">{p.name}</b>
                   <span className="truncate">{p.repo || "Local project"}</span>
@@ -593,25 +638,7 @@ export function Projects(props: Props) {
                 action({ work: { kind: "project", name, repo } });
               }}
             >
-              <label>
-                GitHub repository (optional)
-                <input
-                  list="project-repositories"
-                  placeholder="Search or paste a GitHub URL"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  value={query}
-                  onChange={(e) => choose(e.target.value)}
-                />
-                <datalist id="project-repositories">
-                  {w.repos.map((r) => (
-                    <option key={r} value={r} />
-                  ))}
-                </datalist>
-              </label>
-              {query.trim() && !suggested && (
-                <small>Use owner/repository or a GitHub repository URL.</small>
-              )}
+              <RepositoryField query={query} repos={w.repos} choose={choose} />
               <label>
                 Project name
                 <input

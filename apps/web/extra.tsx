@@ -12,7 +12,7 @@ import {
   Plus,
 } from "lucide-react";
 import { siGithub, siAnthropic, siModelcontextprotocol } from "simple-icons";
-import { ProjectSettings } from "./projects";
+import { GithubSetup, ProjectSettings } from "./projects";
 import { dateTime, retroTitle } from "./date";
 import type { Action, Frame, Run } from "../../packages/protocol";
 
@@ -126,7 +126,8 @@ export function Extra({
   revoke: (id: number) => void;
 }) {
   const { page, meta, runs } = data;
-  const def = meta.definition;
+  const global = name === "Global settings";
+  const def = global ? undefined : meta.definition;
   if (page === "connectors") return <Connectors data={data} action={action} />;
   const entries =
     page === "workers"
@@ -212,7 +213,11 @@ export function Extra({
         ))}
       {page === "settings" && (
         <>
-          <ProjectSettings data={data} action={action} />
+          {global ? (
+            <GithubSetup data={data} action={action} />
+          ) : (
+            <ProjectSettings data={data} action={action} />
+          )}
           <small>Paired devices</small>
           {data.devices?.map((d) => (
             <div className="row" key={d.id}>

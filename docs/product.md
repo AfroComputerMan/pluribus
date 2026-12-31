@@ -1,6 +1,6 @@
 # Pluribus Factory: the product
 
-Open Home to see the questions that need an answer. A parked issue without a question stays in its own group. Open a run for its request, stages, decisions and links. Draft an answer on the run, post it on GitHub or steer the agent in T3 Code. Create projects on Home and track tasks and progress on the board. GitHub issue creation is opt-in per project.
+Home shows totals and a card for each factory. Add a factory by choosing a GitHub repository. Open its Overview to see the questions that need an answer. A parked issue without a question stays in its own group. Open a run for its request, stages, decisions and links. Draft an answer on the run, post it on GitHub or steer the agent in T3 Code. Create projects in Overview and track tasks and progress on the board. GitHub issue creation is opt-in per project.
 
 The existing factory continues to pick up work, run agents and merge changes. Pluribus reads the results. It can also show an invented sample factory. Install the same web app on a phone or desktop from [one private HTTPS address](hosting.md).
 
@@ -17,19 +17,19 @@ The remainder of this page preserves the earlier engine proposal for reference. 
 
 Pluribus Factory lets one person run AI coding agents across several projects as a factory. Agents pick up GitHub issues and carry each one through stages until it becomes a pull request merged into `dev`. It runs on Noah's own server, uses his subscriptions within each provider's terms, is usable from web, phone and desktop, and improves itself through PRs Noah reviews.
 
-This is the goal on the vault hub (Pluribus Factory, Goal), with one change Noah made on 12 Nov 2026: the agents run on Claude Code, the official `claude` binary under his login, rather than on omp or Pi (A1, A3 as amended). Why it exists: Noah's Kira factory already turns issues into merged PRs, 197 of them from 20 Oct to 11 Nov 2026 with none reverted, but it is about 4,650 lines of scripts built for one repo, its only shared state is GitHub labels and comments, and what breaks is that plumbing, not the agents. Its longest wait is Noah himself: a median 1.9 h from claim to merge with no handover, 40.7 h after one (vault, Research/Kira Factory and Kira Kira Design, TL;DR and sections 8 and 9). The factory makes that loop something any of his projects can join, and spends his time only where it is needed.
+This is the goal on the vault hub (Pluribus Factory, Goal), with one change Noah made on 12 Nov 2026: the agents run on Claude Code, the official `claude` binary under his login, rather than on omp or Pi (A1, A3 as amended). Why it exists: The original factory already turns issues into merged PRs, 197 of them from 20 Oct to 11 Nov 2026 with none reverted, but it is about 4,650 lines of scripts built for one repo, its only shared state is GitHub labels and comments, and what breaks is that plumbing, not the agents. Its longest wait is Noah himself: a median 1.9 h from claim to merge with no handover, 40.7 h after one. The factory makes that loop something any of his projects can join, and spends his time only where it is needed.
 
 ## Goals
 
-What the factory works toward, each with what Noah sees when it meets it. A feature doc names the ones it serves as G1 to G7. The numbers are Kira's baseline, which Pluribus must match before Kira moves over (PLU-132).
+Each goal describes what Noah sees when the factory meets it. A feature doc names the ones it serves as G1 to G7. The numbers come from the existing factory. Pluribus must match them before migration (PLU-132).
 
-- G1. Issues become merged PRs without Noah. A work item that needs no answer goes from `ready` to merged into `dev` with no human action (PLU-111). Measured: median claim to merge with no handover (Kira: 1.9 h). Seen in: the board and the live agent session.
-- G2. Noah is asked only what only he can answer. An agent looks things up, takes a recorded default where the rule allows, and hands over only otherwise, always with "My pick" and "If you say nothing" (W6, P2, P3). Measured: handovers per work item (Kira: 0.44 per claimed issue, counting all but `infra` handovers, the bar PLU-132 sets). Seen in: the inbox, the ntfy push and the daily digest.
-- G3. Nothing broken lands, and `main` stays Noah's. A PR merges into `dev` only with CI green and a reviewer's approval on the same head; nothing merges into `main` (W5, PLU-105). Measured: reverts within 7 days (Kira: none). Seen in: the PR state on each board card.
+- G1. Issues become merged PRs without Noah. A work item that needs no answer goes from `ready` to merged into `dev` with no human action (PLU-111). Measured: median claim to merge with no handover (Baseline: 1.9 h). Seen in: the board and the live agent session.
+- G2. Noah is asked only what only he can answer. An agent looks things up, takes a recorded default where the rule allows, and hands over only otherwise, always with "My pick" and "If you say nothing" (W6, P2, P3). Measured: handovers per work item (Baseline: 0.44 per claimed issue, counting all but `infra` handovers, the bar PLU-132 sets). Seen in: the inbox, the ntfy push and the daily digest.
+- G3. Nothing broken lands, and `main` stays Noah's. A PR merges into `dev` only with CI green and a reviewer's approval on the same head; nothing merges into `main` (W5, PLU-105). Measured: reverts within 7 days (Baseline: none). Seen in: the PR state on each board card.
 - G4. Noah can see and steer every agent. Each run's messages, tool calls and status are live, and he can steer, queue or stop it (UI decision, PLU-121). Seen in: the live agent session.
 - G5. Several agents run on one box without freezing it. Four to six agents at once, idle ones hibernated, and no model turn starts without room (A4, PLU-107, PLU-127). Seen in: runners and capacity.
 - G6. The factory gets measurably better. Delivery metrics and judge scorers show where runs fail, and a retro agent proposes fixes as PRs Noah approves (E1, E2, PLU-125, PLU-130, PLU-131). Seen in: evals and metrics, and the retro PRs.
-- G7. Any of Noah's projects can join. A project joins by carrying a `.factory/` folder that validates (W2, W3, PLU-102), starting with Pluribus and then Kira (F2). Seen in: the projects in the sidebar (PLU-120).
+- G7. Any of Noah's projects can join. A project joins by carrying a `.factory/` folder that validates (W2, W3, PLU-102), starting with Pluribus and then the reference project (F2). Seen in: the projects in the sidebar (PLU-120).
 
 ## Story
 
@@ -38,12 +38,12 @@ What the factory works toward, each with what Noah sees when it meets it. A feat
 Noah, the only user, across his projects. Each line says what the factory changes for that project and words the rest as a goal or as where the factory is headed.
 
 - Pluribus: the factory's first project (F2). Ordinary omp sessions build v0; once Pluribus works one real issue on itself end to end (PLU-111), the factory works its own backlog (F1).
-- Kira: its factory keeps running as it is until Pluribus matches Kira's baseline over at least 20 issues; then Kira gets a `.factory/` written from its role files and moves over (PLU-132).
+- The existing factory keeps running until Pluribus matches its baseline over at least 20 issues. Then the project gets a `.factory/` written from its role files and moves over (PLU-132).
 - A later project: it joins by adding a `.factory/` folder and enrolling in Pluribus (W2, G7).
 
 ### Where he starts
 
-One person with several projects and one Claude Max login, whose factory for Kira works but is shell scripts tied to one repo, and whose reply time is the factory's longest wait (Mission). Pluribus itself is a desktop chat app today (ADR 0006).
+One person with several projects and one Claude Max login, whose factory for the reference project works but is shell scripts tied to one repo, and whose reply time is the factory's longest wait (Mission). Pluribus itself is a desktop chat app today (ADR 0006).
 
 ### What the factory changes for him
 
@@ -55,7 +55,7 @@ None of this is built yet (vault hub, Current state at a glance). Each piece is 
 
 - Now, as of 12 Nov 2026: the whole app is designed first in `AI Designs/Pluribus Factory.fig` (PLU-112) and these standing docs are written (PLU-113). The build waits for both (Noah, 12 Nov 2026).
 - M0, the foundation, built by ordinary omp sessions (F1): PLU-101 to PLU-111, published as GitHub issues #3 to #13 and held. It ends when Pluribus works one real issue on itself (PLU-111).
-- M1, the factory's own backlog, filed as issues at M0's exit: the web app and its five screens (PLU-120 to PLU-125), provider routing and the auth gateway (PLU-126), Pluribus's own container runner and drivers (PLU-127), schedules and generic webhooks (PLU-128), the Factory API and MCP endpoint (PLU-129), scorers and metrics (PLU-130), the retro agent (PLU-131), moving Kira over (PLU-132) and the desktop wrapper that retires the Tauri chat app (PLU-133).
+- M1, the factory's own backlog, filed as issues at M0's exit: the web app and its five screens (PLU-120 to PLU-125), provider routing and the auth gateway (PLU-126), Pluribus's own container runner and drivers (PLU-127), schedules and generic webhooks (PLU-128), the Factory API and MCP endpoint (PLU-129), scorers and metrics (PLU-130), the retro agent (PLU-131), moving the reference project over (PLU-132) and the desktop wrapper that retires the Tauri chat app (PLU-133).
 
 ## What Pluribus is
 
@@ -69,7 +69,7 @@ What he needs from it: work that finishes without him, handovers he can answer i
 
 ## Principles
 
-- P1. Noah's time is the scarce resource. Work that needs no answer from him never waits on him, and what does reaches him in one shape and one place: a push per handover, the inbox, and one daily digest (W8). (Kira research section 8, PLU-108, PLU-122)
+- P1. Noah's time is the scarce resource. Work that needs no answer from him never waits on him, and what does reaches him in one shape and one place: a push per handover, the inbox, and one daily digest (W8). (prior research section 8, PLU-108, PLU-122)
 - P2. Every handover has one shape: the question, "My pick" and "If you say nothing". A handover without a pick and a default is refused (W6, PLU-108).
 - P3. Look it up, then default and record, then hand over. An agent first settles what it is unsure of from what is written down, then takes a conservative default it records as an assumption when the change lands only on `dev` and one PR can undo it, and hands over otherwise. Hard stops always hand over (W6, PLU-109; the list is in "When an agent is unsure").
 - P4. Gates are code, not prompt text. A feature cannot enter `building` without a spec Noah approved when the project's policy asks for one, only a human approves a spec, and the merge gate checks CI and review itself (W7, PLU-103, PLU-105). Changing an agent's instructions changes what it is told, not what it can reach (Warp research, section 1).
@@ -79,7 +79,7 @@ What he needs from it: work that finishes without him, handovers he can answer i
 - P8. One box, measured. No model turn starts without free memory and a free slot, an idle tick makes no model call, idle agents hibernate, and containers start with measured caps (A4, PLU-107, PLU-110, PLU-127).
 - P9. One work item, one worktree. Each work item gets its own git worktree, a writing agent gets its own container with no secrets inside, and read-only agents share one (A5, PLU-106, PLU-127). Until PLU-127 lands, agents run inside T3's container (ADR 0006).
 - P10. Private by default. The UI and API are reachable only on a private network with one token; only webhook paths are public, through a tunnel (I2).
-- P11. Borrow designs, build the engine. The engine is built in Pluribus, borrowing Warp's layout, Kira's loop and T3 Code's way of presenting agents (F4, F5, decision P1, UI decision). T3's patterns are rebuilt on Pluribus's stack, not ported (planning decision in ADR 0006, which Noah can overrule).
+- P11. Borrow designs, build the engine. The engine is built in Pluribus, borrowing Warp's layout, the existing delivery loop and T3 Code's way of presenting agents (F4, F5, decision P1, UI decision). T3's patterns are rebuilt on Pluribus's stack, not ported (planning decision in ADR 0006, which Noah can overrule).
 - P12. Quiet and dense. The UI follows [`docs/design-language.md`](design-language.md) in a console layout: a charcoal canvas, amber for Noah and the active item, teal for live, IBM Plex Sans and Mono, no shadows, gradients, toasts or entrance motion, and no notification badges with counts. It shows only what the data backs (I3 as amended, design-language.md section 11, PLU-112 design brief).
 
 ## Areas
@@ -110,11 +110,11 @@ Terms are `CONTEXT.md` entries unless the Area names a screen. The five v1 scree
 
 ## The loop from issue to merge
 
-A work item moves through the stages `inbox, ready, triage, spec, building, ci-wait, review, done, cancelled`. Beside the stage, a `waiting_on_you` flag says it is waiting on Noah. The board mirrors these to Kira's labels on GitHub: `ready-for-agent`, `agent-working`, `ci-wait`, `needs-info` and `ready-for-human` (vault Architecture `## Contracts`, PLU-103, PLU-104).
+A work item moves through the stages `inbox, ready, triage, spec, building, ci-wait, review, done, cancelled`. Beside the stage, a `waiting_on_you` flag says it is waiting on Noah. The board mirrors these to GitHub labels on GitHub: `ready-for-agent`, `agent-working`, `ci-wait`, `needs-info` and `ready-for-human` (vault Architecture `## Contracts`, PLU-103, PLU-104).
 
 1. Intake. An issue Noah labels `ready-for-agent` moves its work item to `ready`; a request from the inbox or the Factory API files a new one (W4, PLU-104, PLU-122, PLU-129).
 2. Claim. When memory and a slot are free, the scheduler claims one work item per tick: factory fixes first, then `priority`, then the oldest, skipping any whose `Depends on #N` is still open (PLU-107).
-3. Triage and spec. The foreman triages. A feature gets a spec when the project's policy asks for one: a product doc and a technical doc in Kira's feature-doc form, graded by a fresh subagent of the foreman against this page and `docs/technical.md`. Noah approves it before building starts; a fix goes straight to building (W7, PLU-103; Noah, 12 Nov 2026).
+3. Triage and spec. The foreman triages. A feature gets a spec when the project's policy asks for one: a product doc and a technical doc in the agreed feature document format, graded by a fresh subagent of the foreman against this page and `docs/technical.md`. Noah approves it before building starts; a fix goes straight to building (W7, PLU-103; Noah, 12 Nov 2026).
 4. Build. The engineer works in the work item's own worktree, writes the failing test first, pushes, opens the PR and parks on CI. The scheduler resumes it with the CI result, so no model turn is spent waiting (PLU-107, PLU-109).
 5. Review. The reviewer approves or requests changes on the PR's current head (PLU-109).
 6. Merge. When CI's newest run of every required workflow is green on that head, the reviewer approved the same head and nothing waits on Noah, the factory squash-merges into `dev` as its GitHub App and the work item is `done` (PLU-105).
@@ -124,10 +124,10 @@ A run that dies is resumed up to three times; after that its work item is handed
 
 ### When an agent is unsure
 
-Every agent follows Kira's rule, in order (W6, PLU-109):
+Every agent follows this rule, in order (W6, PLU-109):
 
-1. Look it up, in Kira's order of precedence: Noah's comments, the design frame, the agreed spec, the issue, then `CONTEXT.md`, these standing docs and the ADRs, then nearby code (Kira research, section 5).
-2. Hard stops always go to Noah. `policy.yaml` lists PLU-109's five (secrets, data deletion, auth, licensing and spend) and the ones from Kira's list that apply here: anything on `main`, tags or releases, credentials, token scopes and CI privilege, private data, a schema or stored-data change one revert PR cannot undo, a new screen with no design frame, and any restriction in a comment of Noah's (PLU-109; Kira research, section 5; Noah, 12 Nov 2026).
+1. Look it up, in this order of precedence: Noah's comments, the design frame, the agreed spec, the issue, then `CONTEXT.md`, these standing docs and the ADRs, then nearby code (prior research, section 5).
+2. Hard stops always go to Noah. `policy.yaml` lists PLU-109's five (secrets, data deletion, auth, licensing and spend) and the ones from local policy that apply here: anything on `main`, tags or releases, credentials, token scopes and CI privilege, private data, a schema or stored-data change one revert PR cannot undo, a new screen with no design frame, and any restriction in a comment of Noah's (PLU-109; prior research, section 5; Noah, 12 Nov 2026).
 3. Default and record when the change lands only on `dev`, is conservative or follows a precedent, one small PR can undo it, and the PR stays under the assumption cap in `policy.yaml`. `pluribus assume` stores the default, and the PR lists it (PLU-108).
 4. Otherwise hand over.
 
@@ -149,7 +149,7 @@ A handover goes through `pluribus handover` with the question, "My pick" and "If
 - Agent memory between runs, at first (E3).
 - Other users, team roles or sign-in beyond one token, and a UI or API reachable from the internet (I2).
 - Adopting another factory engine (F4), or porting T3 Code's code rather than rebuilding its patterns (planning decision in ADR 0006).
-- The Kira Kira look (decision P1).
+- Copying the original app’s visual design (decision P1).
 - Other forges than GitHub; Telegram, email or web push notifications; micro-VMs and remote runners (PLU-104, PLU-108, PLU-127).
 
 ## Keeping this current

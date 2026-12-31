@@ -83,11 +83,11 @@ A default an agent took instead of a **Handover**, allowed when the change lands
 _Avoid_: guess, default (alone).
 
 **Foreman**:
-The agent that triages each **Work item**, writes the spec for a feature and hands questions to Noah. It never writes code. Defined in `.factory/agents/foreman/agent.md`, ported from Kira's PM role.
-_Avoid_: PM (Kira's name for it), orchestrator, manager, triage agent.
+The agent that triages each **Work item**, writes the spec for a feature and hands questions to Noah. It never writes code. Defined in `.factory/agents/foreman/agent.md`.
+_Avoid_: PM, orchestrator, manager, triage agent.
 
 **Engineer**:
-The agent that builds one **Work item** in its own git worktree: failing test first, push, open the PR, park on CI. Defined in `.factory/agents/engineer/agent.md`, ported from Kira's engineer role.
+The agent that builds one **Work item** in its own git worktree: failing test first, push, open the PR, park on CI. Defined in `.factory/agents/engineer/agent.md`.
 _Avoid_: implementer, coder, worker, developer.
 
 **Reviewer**:
