@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import type { Agent, Driver, RunEvent, RunRef, RunRequest, RunStatus } from "./driver";
 import { log } from "./log";
@@ -32,6 +32,9 @@ type Call = { input?: string; signal?: AbortSignal };
 
 const sleep = (time: number, signal: AbortSignal) =>
   setTimeout(time, undefined, { signal }).catch(() => {});
+
+const same = (now: Message | undefined, then: Message) =>
+  now?.runId === then.runId && now.text === then.text;
 
 function providerNames(setting: string) {
   const entries = setting.trim() ? setting.split(",") : [];
@@ -106,10 +109,12 @@ export function t3Driver(
       throw Error("T3 answered with a thread state this driver does not know");
     if (worktreePath) runs.placed(ref.id, worktreePath);
     const busy = live.includes(status) || activeRunId || pendingBackgroundTasks?.length;
-    const unfinished = activeRunId && answer.messages.at(-1)?.role === "assistant";
+    const unfinished = activeRunId
+      ? answer.messages.findLastIndex((m) => m.role === "assistant" && m.runId === activeRunId)
+      : -1;
     return {
       status: busy ? ("running" as const) : ("settled" as const),
-      messages: unfinished ? answer.messages.slice(0, -1) : answer.messages,
+      messages: unfinished < 0 ? answer.messages : answer.messages.slice(0, unfinished),
     };
   }
 
@@ -129,7 +134,7 @@ export function t3Driver(
     if (!row?.thread) {
       const flags = modelFlags(agent.harness, providers);
       await refuseFuse(clonePath(repos, repo), fsType);
-      await refuseFuse(worktrees, fsType);
+      await refuseFuse(join(worktrees, basename(clonePath(repos, repo))), fsType);
       const held = runs.reserve({
         item,
         driver: "t3",
@@ -150,14 +155,14 @@ export function t3Driver(
         thread = JSON.parse(started).threadId;
         if (typeof thread !== "string") throw Error("T3 did not name the thread it started");
       }
-      runs.launched(held.id, thread);
-      log("driver.start", {
-        run: held.id,
-        item,
-        driver: "t3",
-        harness: agent.harness.type,
-        thread,
-      });
+      if (runs.launched(held.id, thread))
+        log("driver.start", {
+          run: held.id,
+          item,
+          driver: "t3",
+          harness: agent.harness.type,
+          thread,
+        });
       await waitForWorktree(runs.get(held.id) as RunRef).catch(() => {});
       row = runs.get(held.id);
     }
@@ -172,7 +177,7 @@ export function t3Driver(
   }
 
   async function* follow(ref: RunRef, left: AbortSignal): AsyncGenerator<RunEvent, undefined> {
-    let delivered: Message["runId"][] = [];
+    let delivered: Message[] = [];
     let before: RunStatus | undefined;
     while (!left.aborted) {
       const read = await look(ref, 100000, left).catch((error) => {
@@ -181,9 +186,9 @@ export function t3Driver(
       if (!read) return;
       const { status, messages } = read;
       let from = 0;
-      while (from < delivered.length && messages[from]?.runId === delivered[from]) from++;
+      while (from < delivered.length && same(messages[from], delivered[from]!)) from++;
       for (const { role, text } of messages.slice(from)) yield { type: "message", role, text };
-      if (from < messages.length) delivered = messages.map(({ runId }) => runId);
+      if (from < messages.length) delivered = messages;
       if (status !== before) yield { type: "status", status };
       if (status !== "running") return;
       before = status;

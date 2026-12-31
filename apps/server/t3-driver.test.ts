@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, expect, setSystemTime, spyOn, test } f
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { RunEvent, RunRequest } from "./driver";
 import { t3Driver } from "./t3-driver";
 
@@ -273,6 +273,30 @@ test("a second server on the same database waits for the launch of the first", a
   expect(t3.launches()).toBe(1);
 });
 
+test("two servers that find the thread of a cut off launch save and log it once", async () => {
+  const t3 = setup();
+  const crashed = t3.open();
+  t3.onCall = (args) => {
+    if (args[1] !== "start") return;
+    t3.answer(args, request.prompt);
+    throw Error("The server stopped");
+  };
+  await expect(crashed.start(request)).rejects.toThrow("stopped");
+
+  const both = Promise.withResolvers<void>();
+  let shows = 0;
+  t3.onCall = (args) => {
+    if (args[1] !== "show" || ++shows > 2) return;
+    if (shows === 2) both.resolve();
+    return both.promise.then(() => t3.answer(args));
+  };
+  const [a, b] = await Promise.all([t3.open().start(request), t3.open().start(request)]);
+  expect(a).toEqual(b);
+  expect(a).toMatchObject({ id: 1, thread: "mcp:1" });
+  expect(t3.threads).toHaveLength(1);
+  expect(logs().map(({ event }) => event)).toEqual(["driver.start"]);
+});
+
 test("a launch that never reached T3 is made again after 90 seconds, on the same row", async () => {
   const t3 = setup();
   const driver = t3.open();
@@ -390,7 +414,7 @@ test("a start that cannot run as defined is refused before T3 is asked anything"
   for (const shared of ["repos", "worktrees"]) {
     const fsType = async (path: string) => (path.endsWith(shared) ? 0x65735546 : 0);
     mkdirSync(join(t3.dir, shared), { recursive: true });
-    const checked = join(t3.dir, shared === "repos" ? "repos/orchard/shop" : shared);
+    const checked = join(t3.dir, shared === "repos" ? "repos/orchard/shop" : "worktrees/shop");
     await expect(refused({}, { fsType })).rejects.toThrow(checked + " is on a FUSE");
   }
   await expect(t3.open().start({ ...request, repo: "orchard/../shop" })).rejects.toThrow("Invalid");
@@ -408,16 +432,19 @@ test("a T3_PROVIDERS entry that cannot be read is refused by name before T3 is a
   expect((await t3.open({ providers: " " }).start(request)).thread).toBe("mcp:1");
 });
 
-test("a clone that would land on a FUSE share through a link is refused", async () => {
-  const t3 = setup();
-  const share = join(t3.dir, "share");
-  mkdirSync(share);
-  mkdirSync(join(t3.dir, "repos"));
-  symlinkSync(share, join(t3.dir, "repos/orchard"));
-  const fsType = async (path: string) => (path.endsWith("share") ? 0x65735546 : 0);
-  await expect(t3.open({ fsType }).start(request)).rejects.toThrow("is on a FUSE share");
-  expect(t3.calls).toEqual([]);
-  expect(readdirSync(share)).toEqual([]);
+test("a clone or a worktree that would land on a FUSE share through a link is refused", async () => {
+  for (const linked of ["repos/orchard", "worktrees/shop"]) {
+    const t3 = setup();
+    const share = join(t3.dir, "share");
+    mkdirSync(share);
+    mkdirSync(dirname(join(t3.dir, linked)));
+    symlinkSync(share, join(t3.dir, linked));
+    const fsType = async (path: string) => (path.endsWith("share") ? 0x65735546 : 0);
+    await expect(t3.open({ fsType }).start(request)).rejects.toThrow("is on a FUSE share");
+    expect(t3.calls).toEqual([]);
+    expect(readdirSync(share)).toEqual([]);
+    expect(existsSync(join(t3.dir, "repos/orchard/shop"))).toBe(false);
+  }
 });
 
 test("nothing starts when T3 does not take the clone as a project", async () => {
@@ -443,6 +470,23 @@ test("one clone serves a repository however its name is written, and is fetched 
   expect(git(worktree!, "log", "-1", "--format=%s")).toBe("newer");
   expect(readdirSync(join(t3.dir, "repos/orchard"))).toEqual(["shop"]);
   expect(readdirSync(join(t3.dir, "repos"))).toEqual(["orchard"]);
+});
+
+test("two servers that clone a repository for the first time at once both start", async () => {
+  const t3 = setup();
+  const waiting: (() => void)[] = [];
+  const fsType = () =>
+    new Promise<number>((resolve) => {
+      waiting.push(() => resolve(0));
+      if (waiting.length === 2) for (const go of waiting.splice(0)) go();
+    });
+  const next = { ...request, workItem: { id: 8, title: "Next" } };
+  const runs = await Promise.all([
+    t3.open({ fsType }).start(request),
+    t3.open({ fsType }).start(next),
+  ]);
+  expect(runs.map(({ branch }) => branch)).toEqual(["plu/7-fix-totals", "plu/8-next"]);
+  expect(readdirSync(join(t3.dir, "repos/orchard"))).toEqual(["shop"]);
 });
 
 test("a worktree T3 names late is waited for, and picked up later when it takes too long", async () => {
@@ -528,22 +572,34 @@ test("events bring each finished message once, in order, until the run settles",
   const thread = t3.threads[0]!;
   const say = (text: string, role = "assistant") =>
     thread.messages.push({ role, text, runId: thread.activeRunId! });
+  const rewrite = (from: string, text: string) =>
+    void (thread.messages.find((message) => message.text === from)!.text = text);
+  const become = (status: string, activeRunId: string | null) =>
+    void Object.assign(thread, { status, activeRunId });
   const steps = [
     () => say("Look"),
-    () => void (thread.messages.at(-1)!.text = "Looking at the totals"),
+    () => rewrite("Look", "Looking at the totals"),
     () => (say("Found it"), say("Fixing")),
     () => {},
-    () => ((thread.activeRunId = "run:2"), say("Go on", "user"), say("Going")),
-    () => Object.assign(thread, { status: "waiting", activeRunId: null }),
-    () => Object.assign(thread, { status: "running", activeRunId: "run:3" }),
-    () => say("More", "user"),
+    () => say("And the tax", "user"),
+    () => (rewrite("Fixing", "Fixing the totals"), say("Done")),
+    () => (become("running", "run:2"), say("Go on", "user"), say("Going")),
+    () => become("waiting", null),
+    () => become("running", "run:2"),
+    () => (become("running", "run:3"), say("More", "user")),
     () => {
       thread.messages.splice(-3);
-      thread.activeRunId = "run:4";
-      say("Go on again", "user");
+      become("running", "run:4");
+      say("Go on", "user");
       say("Going again");
     },
-    () => Object.assign(thread, { status: "completed", activeRunId: null }),
+    () => say("Later"),
+    () => {
+      thread.messages.splice(-2);
+      say("No, stop", "user");
+      say("Stopped");
+    },
+    () => become("completed", null),
   ];
   const reads: number[] = [];
   t3.onCall = (args) => {
@@ -552,17 +608,22 @@ test("events bring each finished message once, in order, until the run settles",
   const seen: RunEvent[] = [];
   for await (const event of driver.events(run)) seen.push(event);
   const assistant = (text: string) => ({ type: "message", role: "assistant", text });
+  const user = (text: string) => ({ type: "message", role: "user", text });
   expect(seen as object[]).toEqual([
-    { type: "message", role: "user", text: request.prompt },
+    user(request.prompt),
     { type: "status", status: "running" },
     assistant("Looking at the totals"),
     assistant("Found it"),
-    assistant("Fixing"),
-    { type: "message", role: "user", text: "Go on" },
+    assistant("Fixing the totals"),
+    user("And the tax"),
+    assistant("Done"),
+    user("Go on"),
     assistant("Going"),
-    { type: "message", role: "user", text: "More" },
-    { type: "message", role: "user", text: "Go on again" },
+    user("More"),
+    user("Go on"),
     assistant("Going again"),
+    user("No, stop"),
+    assistant("Stopped"),
     { type: "status", status: "settled" },
   ]);
   const gaps = reads.slice(1).map((at, i) => at - reads[i]!);

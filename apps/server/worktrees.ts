@@ -76,6 +76,8 @@ export async function clone(repos: string, repo: string, remote: string) {
     try {
       await git(partial, "clone", remote + repo + ".git", ".");
       renameSync(partial, path);
+    } catch (error) {
+      if (!existsSync(path)) throw error;
     } finally {
       rmSync(partial, { recursive: true, force: true });
     }
@@ -90,6 +92,8 @@ export async function removeWorktree(path: string) {
   const entries = (await git(path, "status", ...flags)).split("\0").filter(Boolean);
   if (entries.some((entry) => !entry.startsWith("!! ")))
     return "Its worktree has files that are not committed";
+  if (/^[Sa-z]/m.test(await git(path, "ls-files", "-v")))
+    return "Its worktree has files whose changes Git is told to hide";
   const ignored = entries.find((entry) => !entry.endsWith("/"));
   if (ignored) return "Its worktree has the ignored file " + ignored.slice(3);
   if (!(await git(path, "for-each-ref", "--count=1", "--contains=HEAD", "refs/remotes")))

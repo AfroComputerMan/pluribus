@@ -83,6 +83,17 @@ test("a worktree with an ignored file stays, and ignored folders do not hold it 
   expect(await removeWorktree(path)).toBe(dirty);
   await git(path, "checkout", "-q", "a.txt");
 
+  for (const hide of ["assume-unchanged", "skip-worktree"]) {
+    await git(path, "update-index", "--" + hide, "a.txt");
+    await Bun.write(join(path, "a.txt"), "local edit");
+    expect(await removeWorktree(path)).toBe(
+      "Its worktree has files whose changes Git is told to hide",
+    );
+    expect(await Bun.file(join(path, "a.txt")).text()).toBe("local edit");
+    await git(path, "update-index", "--no-" + hide, "a.txt");
+    await git(path, "checkout", "-q", "a.txt");
+  }
+
   await Bun.write(join(path, "node_modules/dep/index.js"), "");
   await Bun.write(join(path, "conf/.env"), "KEY=1");
   expect(await removeWorktree(path)).toBe("Its worktree has the ignored file conf/.env");
