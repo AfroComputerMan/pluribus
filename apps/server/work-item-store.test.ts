@@ -88,12 +88,15 @@ test("a finished item leaves the open list", () => {
 });
 
 test("a database from before work items keeps its tasks", async () => {
-  const db = new Database();
+  const db = open("upgrade");
   const board = projects(db);
   await board.perform({ kind: "project", repo: "", name: "Orchard" });
   const task = { github: false, project: 1, title: "Confirm totals", description: "" };
   await board.perform({ kind: "task", ...task });
   const before = board.view(true);
-  workItems(db).add({ title: "Fix totals", kind: "fix", issue: null });
-  expect(projects(db).view(true)).toEqual(before);
+  db.close();
+  const reopened = open("upgrade");
+  workItems(reopened).add({ title: "Fix totals", kind: "fix", issue: null });
+  expect(before.tasks).toHaveLength(1);
+  expect(projects(reopened).view(true)).toEqual(before);
 });

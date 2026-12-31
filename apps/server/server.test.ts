@@ -150,9 +150,9 @@ test("a transition reaches paired board clients within one second and nobody els
       ws.onmessage = (e) => frames.push(frame.parse(JSON.parse(String(e.data))));
       return { ws, frames };
     };
-    const until = async (done: () => boolean) => {
-      for (const end = Date.now() + 1000; !done(); await Bun.sleep(5))
-        if (Date.now() > end) throw Error("nothing within one second");
+    const until = async (done: () => boolean, start = Date.now()) => {
+      for (; !done(); await Bun.sleep(5))
+        if (Date.now() - start > 1000) throw Error("nothing within one second");
     };
     const board = connect(app.pair(), "board");
     const runs = connect(app.pair(), "runs");
@@ -165,8 +165,9 @@ test("a transition reaches paired board clients within one second and nobody els
     const item = app.workItems.add({ title: "Fix totals", kind: "fix", issue: null });
     await until(() => board.frames.at(-1)?.workItems?.[0]?.stage === "inbox");
     const by = { kind: "human" as const, name: "Sam" };
+    const before = Date.now();
     app.workItems.apply(item, { type: "move", to: "ready", by }, { specRequiredFor: [] });
-    await until(() => board.frames.at(-1)?.workItems?.[0]?.stage === "ready");
+    await until(() => board.frames.at(-1)?.workItems?.[0]?.stage === "ready", before);
     app.publish(sample(1));
     await until(() => runs.frames.length > 1);
     expect(runs.frames.filter((f) => f.workItems)).toEqual([]);
