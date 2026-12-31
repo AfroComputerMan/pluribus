@@ -14,6 +14,7 @@
     "server/*.ts",
     "web/*.ts",
     "web/*.tsx",
-    "../packages/protocol/*.ts"
+    "../packages/protocol/*.ts",
+    "../packages/definition/**/*.ts"
   ]
 }

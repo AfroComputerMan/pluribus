@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "policy.yaml",
+  "description": "The gates a Factory applies to its own work, and its board stages. Pluribus's addition to the Open Factory Spec. The file is optional; when it exists every field is required, so a forgotten gate is an error and never silently off.",
+  "type": "object",
+  "required": [
+    "specRequiredFor",
+    "mergeInto",
+    "humanOnlyBranches",
+    "hardStops",
+    "assumptionCap",
+    "stages"
+  ],
+  "additionalProperties": false,
+  "patternProperties": {
+    "^x-": {}
+  },
+  "properties": {
+    "specRequiredFor": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.schema.json#/$defs/nonEmptyString"
+      },
+      "description": "Kinds of work item that need an approved spec before building. An empty list turns the gate off."
+    },
+    "mergeInto": {
+      "$ref": "common.schema.json#/$defs/nonEmptyString",
+      "description": "The branch the Factory merges into."
+    },
+    "humanOnlyBranches": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.schema.json#/$defs/nonEmptyString"
+      },
+      "description": "Branches only a person merges into."
+    },
+    "hardStops": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.schema.json#/$defs/nonEmptyString"
+      },
+      "description": "Subjects an agent always hands over to a person."
+    },
+    "assumptionCap": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "The most defaults an agent may take on one pull request instead of asking."
+    },
+    "stages": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "inbox",
+          "ready",
+          "triage",
+          "spec",
+          "building",
+          "ci-wait",
+          "review",
+          "done",
+          "cancelled"
+        ]
+      },
+      "description": "The board's stages, in order. CONTEXT.md defines each one."
+    }
+  }
+}

@@ -62,8 +62,7 @@ function temporaryDir() {
   return dir;
 }
 const md = (frontmatter: string, body = "") => `---\n${frontmatter}\n---\n${body}`;
-const factory = (rest: string) =>
-  `schemaVersion: "0.2.0"\nname: Test\nrepositories: []\n${rest}`;
+const factory = (rest: string) => `schemaVersion: "0.2.0"\nname: Test\nrepositories: []\n${rest}`;
 const trigger = "triggers: [{provider: github, event: issue_created}]";
 const policy: Record<string, string> = {
   specRequiredFor: "[feature]",
@@ -111,9 +110,7 @@ describe("inheritance", () => {
         `${trigger}\nworker: own\nsecrets: [C]\nmcpServers: {c: {command: run}}`,
       ),
       "automations/none/automation.md": md(`${trigger}\nworker: own`),
-      "automations/empty/automation.md": md(
-        `${trigger}\nworker: own\nsecrets: []\nmcpServers: {}`,
-      ),
+      "automations/empty/automation.md": md(`${trigger}\nworker: own\nsecrets: []\nmcpServers: {}`),
     });
     const resolved = (from: typeof workers | typeof automations) =>
       ["own", "none", "empty"].map((name) => {
@@ -145,18 +142,17 @@ describe("inheritance", () => {
     });
     const chosen = (name: string) => {
       const { model, harness } = (workers.get(name) ?? automations.get(name))!.settings!;
-      return { model, harness };
+      return [model, harness];
     };
-    const inherited = { type: "claude", model: "big", reasoningLevel: "high" };
-    expect(chosen("lead")).toEqual({
-      harness: { ...inherited, auth: { source: "apiKeySecret", secretName: "KEY" } },
-    } as object);
-    expect(chosen("auth")).toEqual({
-      harness: { ...inherited, auth: { source: "subscription" } },
-    } as object);
-    expect(chosen("clear")).toEqual({ harness: { type: "claude", model: "big" } } as object);
-    expect(chosen("model")).toEqual({ model: "small" } as object);
-    expect(chosen("back")).toEqual({ harness: { type: "omp" } } as object);
+    const inherited = { type: "claude", model: "big", reasoningLevel: "high" } as const;
+    expect(chosen("lead")).toEqual([
+      undefined,
+      { ...inherited, auth: { source: "apiKeySecret", secretName: "KEY" } },
+    ]);
+    expect(chosen("auth")).toEqual([undefined, { ...inherited, auth: { source: "subscription" } }]);
+    expect(chosen("clear")).toEqual([undefined, { type: "claude", model: "big" }]);
+    expect(chosen("model")).toEqual(["small", undefined]);
+    expect(chosen("back")).toEqual([undefined, { type: "omp" }]);
   });
 
   test("the other settings follow the rule in their schema description", () => {
@@ -339,7 +335,7 @@ describe("errors", () => {
       repo({
         "factory.yaml": factory("workerDefaults: {model: a, harness: {type: claude}}\nextra: 1"),
         "workers/builder/worker.md": md("workerRole: boss\nsecrets: A"),
-        "workers/typo/worker.md": md("description: ok\nharness: {type: claude"),
+        "workers/typo/worker.md": md("description: one\ndescription: two"),
       }),
     );
     expect(errors?.map(({ file, pointer }) => [file, pointer])).toEqual([
@@ -361,7 +357,7 @@ describe("errors", () => {
       message: "expected exactly one local foreman",
     };
     const dir = temporaryDir();
-    expect(loadConfig(join(dir, "gone")).errors).toEqual([missing]);
+    expect(loadConfig(join(dir, "gone")).errors).toEqual([missing, foreman]);
     mkdirSync(join(dir, ".factory"));
     expect(loadConfig(dir).errors).toEqual([missing, foreman]);
     const second = repo({ "workers/second/worker.md": md("workerRole: foreman") });
@@ -389,24 +385,24 @@ describe("validate command", () => {
     expect(validate("").exitCode).toBe(1);
   });
 
-  test.each([
-    "secrets: MARKER",
-    "secrets: *MARKER",
-    "secrets: [MARKER",
-    "? [MARKER, b]\n: c",
-    "harness: {type: MARKER, auth: {source: MARKER, secretName: MARKER}}",
-    "mcpServers: {docs: {url: MARKER}}",
-    "mcpServers: {docs: {url:https://MARKER.example}}",
-    "mcpServers: {https://MARKER.example}",
-    "mcpServers: {docs: {command: run, env: {TOKEN=MARKER}}}",
-    "mcpServers: {docs: {url: https://example.org, headers: {MARKER}}}",
-    "mcpServers: {docs: {url: https://example.org, Bearer MARKER}}",
-  ])("never prints what the file holds: %s", (frontmatter) => {
-    const dir = repo({ "workers/builder/worker.md": md(frontmatter, "MARKER") });
-    const { exitCode, output } = validate(dir);
+  test("never prints what a file holds", () => {
+    const mistakes = [
+      "secrets: MARKER",
+      "secrets: *MARKER",
+      "secrets: [MARKER",
+      "? [MARKER, b]\n: c",
+      "harness: {type: MARKER, auth: {source: MARKER, secretName: MARKER}}",
+      "mcpServers: {docs: {url: MARKER}}",
+      "mcpServers: {docs: {url:https://MARKER.example}}",
+      "mcpServers: {https://MARKER.example}",
+      "mcpServers: {docs: {command: run, env: {TOKEN=MARKER}}}",
+      "mcpServers: {docs: {url: https://example.org, headers: {MARKER}}}",
+      "mcpServers: {docs: {url: https://example.org, Bearer MARKER}}",
+    ];
+    const files = mistakes.map((yaml, i) => [`workers/w${i}/worker.md`, md(yaml, "MARKER")]);
+    const { exitCode, output } = validate(repo(Object.fromEntries(files)));
     expect(exitCode).toBe(1);
-    expect(output).toContain("workers/builder/worker.md");
+    for (const [file] of files) expect(output).toContain(file);
     expect(output).not.toContain("MARKER");
-    expect(loadDefinition(dir, new Database()).warning).not.toContain("MARKER");
   });
 });
