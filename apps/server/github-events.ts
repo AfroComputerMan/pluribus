@@ -115,7 +115,7 @@ export function issuesToRead(
   self: string | undefined,
 ): { issues: number[]; at: number; labelled: boolean; merge?: Merge } | { none: string } {
   const { action, sender, repository } = payload;
-  if (sender?.login === self) return { none: "the App's own event" };
+  if (sender?.type === "Bot" && sender.login === self) return { none: "the App's own event" };
   const changes = ["labeled", "unlabeled", "closed", "reopened"];
   if (event === "issues" && changes.includes(action ?? "")) {
     const { number, updated_at, labels } = issueEvent.parse(payload).issue;
@@ -135,7 +135,7 @@ export function issuesToRead(
 
 export function newsSince(
   timeline: Happening[],
-  { last, lastAt }: { last: string | null; lastAt: number },
+  { last, lastAt, labels }: { last: string | null; lastAt: number; labels?: string | null },
   self: string,
 ) {
   type Change = { at: number; fresh: boolean; by?: AuthenticatedActor };
@@ -144,6 +144,7 @@ export function newsSince(
   let added: Change | undefined;
   let changed: Change | undefined;
   let newest: Happening | undefined;
+  const expected = labels == null ? undefined : new Set(labels.split(",").filter(Boolean));
   const used = timeline.findIndex(({ id }) => id === last);
   let open = timeline.find(({ label }) => !label)?.__typename !== "ReopenedEvent";
   for (const [index, event] of timeline.entries()) {
@@ -159,10 +160,16 @@ export function newsSince(
     } else if (__typename === "ClosedEvent") {
       closed = change;
       open = false;
-    } else if (open && label && who?.login !== self && factoryLabels.includes(label.name)) {
-      changed = change;
-      if (__typename === "LabeledEvent") added = change;
+    } else if (label && factoryLabels.includes(label.name)) {
+      if (who?.__typename === "Bot" && who.login === self) {
+        if (!fresh) continue;
+        if (__typename === "LabeledEvent") expected?.add(label.name);
+        else expected?.delete(label.name);
+      } else if (open) {
+        changed = change;
+        if (__typename === "LabeledEvent") added = change;
+      }
     }
   }
-  return { newest, reopened, closed, added, changed };
+  return { newest, reopened, closed, added, changed, expected };
 }

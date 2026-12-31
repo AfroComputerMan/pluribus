@@ -633,10 +633,13 @@ test("a delivery is stored together with the issue it names or not at all, and o
   expect([hub.state(), hub.calls]).toEqual(["cancelled", ["read 5"]]);
   expect(JSON.parse(logs.at(-1)!)).toMatchObject({ request_id: "one", issue: 5 });
 
-  hub.failing.clear();
   hub.db.run("UPDATE last_reconcile SET at=?", [Date.now() + 1]);
   const restarted = githubConnector(hub.main, hub.board, { GITHUB_WEBHOOK_URL: hook });
   restarted.attach({ id: shop.id, repo: shop.full_name, db: hub.db, items: hub.items });
+  await restarted.tick();
+  expect(JSON.parse(logs.at(-1)!)).toMatchObject({ request_id: "one", issue: 5 });
+  hub.failing.clear();
+  setSystemTime(Date.now() + 3600001);
   hub.calls.length = 0;
   await restarted.tick();
   expect([hub.state(), hub.calls]).toEqual(["inbox", [...pass, "read 5"]]);
@@ -1052,6 +1055,26 @@ test("drift is repaired toward the side that changed, and toward GitHub when bot
   expect([hub.writes().length, hub.history().length]).toEqual([calls, events]);
 });
 
+test("a repository label rename changes the agreed labels without an issue event", async () => {
+  const hub = await started(["ready-for-agent"]);
+  hub.issues.get(5)!.labels = ["backlog"];
+  await hub.reconcile();
+  expect(hub.state()).toBe("inbox");
+  hub.failing.add("read 5");
+  await hub.move(5, "ready");
+  hub.failing.clear();
+  hub.issues.get(5)!.labels = ["agent-working"];
+  await hub.reconcile();
+  expect([hub.state(), hub.writes()]).toEqual(["building", []]);
+});
+
+test("a person with the App's slug can change the stage", async () => {
+  const hub = await started(["agent-working"]);
+  const who = { type: "User", login: "pluribus-factory" };
+  await hub.act(5, { labels: ["ready-for-agent"] }, { who });
+  expect(hub.history().at(-1)).toMatchObject({ toStage: "ready", actor: "human", name: who.login });
+});
+
 test("a write that failed halfway is finished, not read back as a person's change", async () => {
   for (const [step, labels] of [
     ["ready", ["ready-for-agent"]],
@@ -1310,6 +1333,90 @@ test("a label on a closed issue cannot take credit for the cancellation", async 
   hub.change(5, { closed: "NOT_PLANNED" });
   await hub.act(5, { labels: ["agent-working", "needs-info"] }, { who: otherBot });
   expect(hub.history().at(-1)).toMatchObject({ toStage: "cancelled", actor: "human", name: "sam" });
+});
+
+test("a merge between scans corrects a missing merge but leaves a local cancellation alone", async () => {
+  const hub = await started(["agent-working"]);
+  hub.issue(6, ["agent-working"]);
+  await hub.reconcile();
+  await hub.move(6, "cancelled");
+  hub.hooks.onRead = async () => {
+    if (hub.calls.at(-1) !== "merged 0") return;
+    hub.hooks.onRead = async () => {};
+    for (const n of [5, 6]) {
+      hub.pull({ branch: "issue-" + n + "-totals", who: app });
+      hub.change(n, { closed: "COMPLETED" }, { who: app });
+    }
+  };
+  await hub.reconcile();
+  await hub.reconcile();
+  expect([hub.state(), hub.item().pr, hub.state(6)]).toEqual([
+    "done",
+    "https://github.com/orchard/shop/pull/1",
+    "cancelled",
+  ]);
+});
+
+test("a merge before the item existed does not restart it on late delivery", async () => {
+  const hub = await started([]);
+  const old = hub.pull({ branch: "issue-5-previous" });
+  await hub.act(5, { labels: ["ready-for-agent"] });
+  for (let i = 0; i < 110; i++)
+    hub.change(5, { labels: i % 2 ? ["ready-for-agent"] : ["ready-for-agent", "bug"] });
+  await hub.act(5, { labels: ["ready-for-agent", "bug"] });
+  await hub.event(old);
+  expect(hub.history().map((row) => row.toStage)).toEqual(["ready"]);
+});
+
+test("a label starts a clean round regardless of when the previous merge arrives", async () => {
+  for (const heard of ["before", "after", "together"]) {
+    const hub = await started([], { labelRepos: "" });
+    await hub.move(5, "ready", "triage", "spec", "approve-spec", "building");
+    await hub.act(5, { labels: ["agent-working"] });
+    const merged = hub.pull({ branch: "issue-5-totals" });
+    if (heard === "before") await hub.event(merged);
+    const labelled = hub.change(5, { labels: ["needs-info"] });
+    if (heard === "after") await hub.event(...labelled, merged);
+    await hub.reconcile();
+    expect([heard, hub.state(), hub.item().pr, hub.item().specApprovedBy]).toEqual([
+      heard,
+      "inbox, waiting",
+      null,
+      null,
+    ]);
+  }
+});
+
+test("a round started by a label counts even if it closed before the next read", async () => {
+  const hub = await started(["agent-working"], { labelRepos: "" });
+  await hub.event(hub.pull({ branch: "issue-5-totals" }));
+  hub.change(5, { labels: ["ready-for-agent"] });
+  hub.change(5, { closed: "COMPLETED" });
+  await hub.reconcile();
+  expect(hub.item()).toMatchObject({ stage: "cancelled", pr: null });
+});
+
+test("distinct rounds keep the latest PR and only an approval from the current round", async () => {
+  for (const closed of [true, false]) {
+    const hub = await started([]);
+    await hub.move(5, "ready", "triage", "spec", "approve-spec", "building");
+    const first = hub.pull({ branch: "issue-5-first" });
+    await hub.act(5, { labels: ["ready-for-agent"] });
+    const second = hub.pull({ branch: "issue-5-second" });
+    if (closed) hub.change(5, { closed: "COMPLETED" });
+    await hub.event(second);
+    await hub.event(first);
+    await hub.reconcile();
+    expect([hub.state(), hub.item().pr, hub.item().specApprovedBy]).toEqual([
+      "done",
+      "https://github.com/orchard/shop/pull/2",
+      null,
+    ]);
+    if (closed) continue;
+    await hub.move(5, "reopen", "ready", "triage", "spec", "approve-spec", "building");
+    await hub.act(5, { labels: ["needs-info"] });
+    expect([hub.state(), hub.item().specApprovedBy]).toEqual(["building, waiting", "sam"]);
+  }
 });
 
 test("a merge counts once, and only for the round it ended", async () => {
