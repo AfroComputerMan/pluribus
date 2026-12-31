@@ -76,7 +76,11 @@ try {
       await done.getByText("Keep draft orders offline").waitFor({ state: "detached" });
       await page.getByTitle("Home", { exact: true }).click();
       await page.getByRole("button", { name: "New project" }).click();
-      await page.getByLabel("Project name").fill("Orchard");
+      const repository = page.getByLabel("GitHub repository (optional)");
+      await repository.fill("https://example.org/example/shop");
+      assert(await page.getByRole("button", { name: "Create project" }).isDisabled());
+      await repository.fill("https://github.com/example/Orchard.git");
+      await page.getByPlaceholder("Orchard", { exact: true }).waitFor();
       await page.getByRole("button", { name: "Create project" }).click();
       await page.getByRole("heading", { name: "Task board" }).waitFor();
       await page.getByRole("button", { name: "New task" }).first().click();

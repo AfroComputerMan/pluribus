@@ -39,6 +39,19 @@ test("project tasks stay local by default and record transitions across restarts
   await expect(board.perform({ kind: "mode", project: 1, github: true })).rejects.toThrow();
 });
 
+test("a repository added by name creates only a local board", async () => {
+  const db = new Database();
+  const board = projects(db);
+  expect(board.view(true).projects).toEqual([]);
+  const work = { kind: "project" as const, name: "Checkout", repo: "orchard/shop" };
+  await expect(board.perform({ ...work, repo: "orchard/../shop" })).rejects.toThrow();
+  await board.perform(work);
+  expect(projects(db).view(true).projects).toEqual([
+    { id: 1, name: "Checkout", repo: "orchard/shop", github: false },
+  ]);
+  await expect(board.perform({ kind: "mode", project: 1, github: true })).rejects.toThrow();
+});
+
 test("a manual board move survives source refresh without rewriting the live stage", async () => {
   const db = new Database();
   const board = projects(db);

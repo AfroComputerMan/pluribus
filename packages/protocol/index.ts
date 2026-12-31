@@ -1,4 +1,5 @@
 import { z } from "zod";
+export const repoName = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_][a-z0-9_.-]{0,99}$/i;
 const str = z.string();
 const web = str.url().regex(/^https:\/\//);
 const num = z.number().finite().optional();

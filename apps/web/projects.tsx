@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import {
   columns,
+  repoName,
   taskType,
   taskTypes,
   type Action,
@@ -359,7 +360,13 @@ export function Projects(props: Props) {
   const project = w?.projects.find((p) => p.id === (task?.project ?? selected));
   const destination = project ?? w?.projects[0];
   const [panel, show] = useState<"project" | "task" | "setup">();
-  const [repo, choose] = useState("");
+  const [query, choose] = useState("");
+  const repo = query
+    .trim()
+    .replace(/^https:\/\/github\.com\//i, "")
+    .replace(/\/$/, "")
+    .replace(/\.git$/, "");
+  const suggested = repoName.test(repo) ? repo.split("/")[1] : "";
   const [pending, wait] = useState<{
     before: Workspace;
     project?: string;
@@ -573,10 +580,11 @@ export function Projects(props: Props) {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                const name = String(new FormData(e.currentTarget).get("name")).trim();
+                const name = String(new FormData(e.currentTarget).get("name")).trim() || suggested;
                 if (!name) return;
                 if (w.projects.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
-                  const input = e.currentTarget.querySelector("input")!;
+                  const input =
+                    e.currentTarget.querySelector<HTMLInputElement>('input[name="name"]')!;
                   input.setCustomValidity("Choose a different project name.");
                   input.reportValidity();
                   return;
@@ -586,27 +594,36 @@ export function Projects(props: Props) {
               }}
             >
               <label>
-                Repository
-                <select value={repo} onChange={(e) => choose(e.target.value)}>
-                  <option value="">Local project</option>
+                GitHub repository (optional)
+                <input
+                  list="project-repositories"
+                  placeholder="Search or paste a GitHub URL"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  value={query}
+                  onChange={(e) => choose(e.target.value)}
+                />
+                <datalist id="project-repositories">
                   {w.repos.map((r) => (
-                    <option key={r}>{r}</option>
+                    <option key={r} value={r} />
                   ))}
-                </select>
+                </datalist>
               </label>
+              {query.trim() && !suggested && (
+                <small>Use owner/repository or a GitHub repository URL.</small>
+              )}
               <label>
                 Project name
                 <input
-                  key={repo}
                   name="name"
+                  placeholder={suggested}
                   onInput={(e) => e.currentTarget.setCustomValidity("")}
-                  required
+                  required={!suggested}
                   pattern=".*\S.*"
                   maxLength={100}
-                  defaultValue={repo.split("/").at(-1)}
                 />
               </label>
-              <button className="primary" disabled={busy}>
+              <button className="primary" disabled={busy || (!!query.trim() && !suggested)}>
                 Create project
               </button>
             </form>

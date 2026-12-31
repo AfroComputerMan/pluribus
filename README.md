@@ -58,7 +58,10 @@ service, installation on devices, updates and rollback. See the
 [product overview](docs/product.md), [architecture](docs/technical.md) and
 [decision record](docs/adr/0008-installable-factory-client.md).
 
-Use **Home → New project** to start a local board or pick a repository.
+Use **Home → New project** to start a local board, search the repository list,
+or paste a GitHub repository URL. A repository name is saved on this server.
+Adding it grants no access and starts no automations. The live factory is
+configured separately using the checkout and definition paths above.
 The live server lists repositories visible to its signed-in GitHub CLI user.
 All paired devices share projects, tasks, drafts and settings. Only pair
 people you trust. A task starts in Backlog and records status changes and notes.
