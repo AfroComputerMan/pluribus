@@ -451,23 +451,54 @@ describe("validate command", () => {
     expect(output).not.toContain("MARKER");
   });
 
-  test("gives the line of a problem and no name its author chose", () => {
+  test("gives the line of a problem, however its keys are written", () => {
     const { errors } = loadConfig(
       repo({
-        "workers/builder/worker.md": md(`x-base: &base {type: gemini}
-harness: *base
+        "workers/builder/worker.md": md(`x-base: &base {source: gemini}
+harness:
+  auth: *base
+x-key: &key runner
 mcpServers:
-  docs:
+  team/docs~1:
     command: run
     env:
       8080: []
+? {!!merge <<: *base}
+: a
+*key : 1
 cron: daily`),
       }),
     );
     expect(errors?.map(({ pointer, message }) => [pointer, message.split(":")[0]])).toEqual([
-      ["", "line 9"],
-      ["/harness/type", "line 2"],
-      ["/mcpServers", "line 8"],
+      ["", "must NOT have additional properties"],
+      ["", "line 14"],
+      ["/harness/auth/source", "line 2"],
+      ["/runner", "line 13"],
+      ["/mcpServers", "line 10"],
     ]);
+  });
+
+  test("the pointer stops before a name its author chose, a schema's own word too", () => {
+    const problems: Record<string, [string, string][]> = {
+      "workers/builder/worker.md": [
+        ["mcpServers: {aws: {command: run, env: {auth}}}", "/mcpServers"],
+        ["params: {auth}", "/params"],
+      ],
+      "warp-factory-component-exports.yaml": [["bundles: {auth}", "/bundles"]],
+      "factory.yaml": [
+        ["blueprint: {params: {auth: 1}}", "/blueprint/params"],
+        ["blueprint: {staffing: {auth: 1}}", "/blueprint/staffing"],
+        ["blueprint: {workers: {auth: 1}}", "/blueprint/workers"],
+        ["blueprint: {gateOverrides: {auth: 1}}", "/blueprint/gateOverrides"],
+        ["blueprint: {stages: {auth: 1}}", "/blueprint/stages"],
+      ],
+    };
+    for (const [file, cases] of Object.entries(problems))
+      for (const [text, pointer] of cases) {
+        const source = file.endsWith(".md") ? md(text) : text;
+        const pointers = loadConfig(repo({ [file]: source })).errors?.map((e) => e.pointer);
+        expect(pointers).toContain(pointer);
+        expect(pointers?.join()).not.toContain("auth");
+      }
   });
 });

@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import Ajv, { type ErrorObject } from "ajv/dist/2020";
-import { isAlias, isMap, isNode, isSeq, parseDocument, type Document } from "yaml";
+import { isAlias, isMap, isNode, isScalar, isSeq, parseDocument, type Document } from "yaml";
 import { definition } from "../protocol";
 import { resolveConfig, type FactoryConfig, type Source, type Trigger } from "./resolve";
 
@@ -10,15 +10,18 @@ export type Definition = ReturnType<typeof definition.parse>;
 export const sampleDefinition = join(import.meta.dir, "sample");
 const schemas = join(import.meta.dir, "schemas");
 const validator = new Ajv({ strict: false, strictNumbers: true, allErrors: true });
-const schemaKeys = new Set<string>();
 for (const file of readdirSync(schemas))
-  if (file.endsWith(".schema.json")) {
-    const schema = JSON.parse(readFileSync(join(schemas, file), "utf8"), (key, value) => {
-      if (key === "properties") for (const name of Object.keys(value)) schemaKeys.add(name);
-      return value;
-    });
-    validator.addSchema(schema, file);
-  }
+  if (file.endsWith(".schema.json"))
+    validator.addSchema(JSON.parse(readFileSync(join(schemas, file), "utf8")), file);
+const mapsWithAuthorsKeys = new Set([
+  "mcpServers",
+  "params",
+  "bundles",
+  "staffing",
+  "workers",
+  "gateOverrides",
+  "stages",
+]);
 
 const types = {
   "factory.yaml": "factory",
@@ -42,21 +45,25 @@ export const formatError = ({ file, pointer, message }: LoadError) =>
 
 type Fail = (message: string, pointer?: string) => void;
 function locate(doc: Document, { instancePath, params }: ErrorObject) {
-  const path = instancePath.split("/").slice(1);
-  const shown: string[] = [];
+  const follow = (node: unknown) => (isAlias(node) ? node.resolve(doc) : node);
+  const unescaped = (key: string) => key.replaceAll("~1", "/").replaceAll("~0", "~");
+  const path = instancePath.split("/").slice(1).map(unescaped);
+  let pointer = "";
+  let isShown = true;
   let node: unknown = doc.contents;
   let offset: number | undefined;
   for (const [depth, key] of [...path, params.additionalProperty].entries()) {
-    const parent = isAlias(node) ? node.resolve(doc) : node;
-    const pair = isMap(parent) && parent.items.find((item) => String(item.key) === key);
+    const parent = follow(node);
+    const isKey = (name: unknown) => isScalar(name) && String(name.value) === key;
+    const pair = isMap(parent) && parent.items.find((item) => isKey(follow(item.key)));
     const child = isSeq(parent) ? parent.items[Number(key)] : pair && pair.key;
     if (!isNode(child)) break;
     offset = child.range?.[0];
-    const isShown = isSeq(parent) || schemaKeys.has(key);
-    if (isShown && shown.length === depth && depth < path.length) shown.push("/" + key);
+    isShown &&= depth < path.length && !(pair && mapsWithAuthorsKeys.has(path[depth - 1]));
+    if (isShown) pointer += "/" + key;
     node = pair ? pair.value : child;
   }
-  return { pointer: shown.join(""), offset };
+  return { pointer, offset };
 }
 
 function parseFile(dir: string, file: string, type: string, fail: Fail) {
