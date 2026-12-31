@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { createAppAuth } from "@octokit/auth-app";
-import type { Action, Workspace, Frame, Run } from "../../packages/protocol";
+import { repoName, type Action, type Workspace, type Frame, type Run } from "../../packages/protocol";
 
 type Task = Workspace["tasks"][number];
 type Project = Workspace["projects"][number];
@@ -21,7 +21,6 @@ async function github(path: string, token?: string, body?: object) {
   return await response.json();
 }
 type Installation = { installation: number; id: number };
-const repoName = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_][a-z0-9_.-]{0,99}$/i;
 export async function resolveRepo(repo: string) {
   if (!repoName.test(repo)) throw Error("Invalid GitHub repository");
   const proc = Bun.spawn(["gh", "api", "repos/" + repo, "--jq", "[.id,.full_name]"], {
@@ -243,7 +242,7 @@ export function projects(db: Database, repository = process.env.GITHUB_APP_REPOS
         redirect_url: origin + "/github/callback",
         ...(repository ? { setup_url: origin + "/?installed=github#settings" } : {}),
         public: false,
-        hook_attributes: { active: false },
+        hook_attributes: { active: false, url: origin + "/github/webhook" },
         default_permissions: { issues: "write" },
         default_events: [],
       }),
@@ -325,7 +324,7 @@ export function projects(db: Database, repository = process.env.GITHUB_APP_REPOS
         await refresh();
         break;
       case "project":
-        if (w.repo && !view(false).repos.includes(w.repo)) throw Error("Unknown repository");
+        if (w.repo && !repoName.test(w.repo)) throw Error("Invalid GitHub repository");
         db.run("INSERT INTO projects(name,repo) VALUES (?,?)", [w.name, w.repo]);
         break;
       case "mode": {

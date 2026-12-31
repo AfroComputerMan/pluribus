@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { detail, kira } from "./kira";
+import { detail, readFactory } from "./github-factory";
 
 test("an empty or failed source keeps the last handover and warns", async () => {
   const db = new Database();
@@ -32,7 +32,7 @@ test("an empty or failed source keeps the last handover and warns", async () => 
       },
     });
   };
-  const snapshot = await kira("sample", db, read, "/nonexistent");
+  const snapshot = await readFactory("sample", db, read, "/nonexistent");
   expect(snapshot.runs[0]).toMatchObject({
     waiting: "My pick: Blue",
     questionId: "sample-comment",
@@ -52,8 +52,8 @@ test("an empty or failed source keeps the last handover and warns", async () => 
   expect(snapshot.runs[1]?.parked).toBe(true);
   expect(snapshot.runs[1]?.waiting).toBeUndefined();
   for (const value of ["", null]) {
-    db.run("UPDATE kira_cache SET updated=0");
-    const next = await kira(
+    db.run("UPDATE source_cache SET updated=0");
+    const next = await readFactory(
       "sample",
       db,
       async (tool) => {
@@ -117,9 +117,9 @@ test("an unpriced worker keeps the merge, without reporting partial spend", asyn
       },
     });
   };
-  const result = await kira("sample", db, read, "/nonexistent");
-  db.run("UPDATE kira_cache SET updated=0");
-  const refresh = await kira("sample", db, read, "/nonexistent");
+  const result = await readFactory("sample", db, read, "/nonexistent");
+  db.run("UPDATE source_cache SET updated=0");
+  const refresh = await readFactory("sample", db, read, "/nonexistent");
   expect(refresh.runs).toEqual(result.runs);
   expect(result.runs[0]).toMatchObject({
     hours: 1.5,
@@ -206,7 +206,7 @@ test("only an issue's own branch counts as a factory merge, even without a recor
       issue(3, false, "team/issue-3-sample"),
     ],
   };
-  const result = await kira(
+  const result = await readFactory(
     "sample",
     new Database(),
     async (tool) => {
@@ -218,4 +218,29 @@ test("only an issue's own branch counts as a factory merge, even without a recor
   );
   expect(result.runs.map((r) => r.id)).toEqual(["3"]);
   expect(result.runs[0]?.hours).toBeUndefined();
+  const calls: string[] = [];
+  const repository = {
+    databaseId: 42,
+    open: { nodes: [] },
+    closed: {
+      nodes: closed.nodes.map((row) => ({ ...row, updatedAt: new Date().toISOString() })),
+      pageInfo: { hasNextPage: true, endCursor: "more" },
+    },
+  };
+  const remote = await readFactory(
+    { repo: "sample/example", id: 42 },
+    new Database(),
+    async (tool) => {
+      calls.push(tool);
+      return JSON.stringify({ data: { repository } });
+    },
+  );
+  expect(calls).toEqual(["gh"]);
+  expect(remote.warning).toContain("Loading older merges");
+  expect(remote.runs.map((r) => r.id)).toEqual(["1", "2", "3"]);
+  const changed = await readFactory({ repo: "sample/example", id: 43 }, new Database(), async () =>
+    JSON.stringify({ data: { repository } }),
+  );
+  expect(changed.runs).toEqual([]);
+  expect(changed.warning).toContain("GitHub");
 });

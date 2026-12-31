@@ -8,7 +8,7 @@
 
 Until now Pluribus has been a Tauri 2 desktop chat app over coding agents: a React UI, a Rust backend that owns agent lifecycle, SQLite in the app, and a Pi backend POC with one agent per Docker sandbox ([README](../../README.md), [CONTEXT.md](../../CONTEXT.md)). Its January version was a server workflow engine, deleted on 2026-02-08 and still in git at `5390738` (vault, Research/Pluribus Audit).
 
-Noah's Kira factory has meanwhile proved a different shape on the host: an always-on loop that turns GitHub issues into PRs merged into `dev`, with each agent a T3 Code thread in its own git worktree. From 2026-10-20 to 2026-11-11 it claimed 240 issues and merged 197 PRs, none reverted within 7 days. What broke was the plumbing around the agents (shared state in GitHub labels, one shared GitHub identity, memory and process caps, FUSE worktrees), and Noah's reply time was the longest wait: a median 1.9 h from claim to merge with no handover against 40.7 h after one (vault, Research/Kira Factory and Kira Kira Design, sections 6, 8 and 9).
+The original factory has meanwhile proved a different shape on the host: an always-on loop that turns GitHub issues into PRs merged into `dev`, with each agent a T3 Code thread in its own git worktree. From 2026-10-20 to 2026-11-11 it claimed 240 issues and merged 197 PRs, none reverted within 7 days. What broke was the plumbing around the agents (shared state in GitHub labels, one shared GitHub identity, memory and process caps, FUSE worktrees), and Noah's reply time was the longest wait: a median 1.9 h from claim to merge with no handover against 40.7 h after one (vault, Research/factory baseline and reference design, sections 6, 8 and 9).
 
 We will restructure Pluribus in place into a self-hosted software factory. A TypeScript server on Bun runs on the host, reads each project's `.factory/` folder, and moves GitHub issues through stages until each becomes a PR merged into `dev`. A foreman triages and writes the spec, an engineer builds in its own worktree, and a reviewer approves. Agents run on Claude Code, the official `claude` binary under Noah's login. Noah supervises from a web app that installs on his phone and from a Tauri wrapper on his desktop.
 
@@ -18,9 +18,9 @@ Noah's answers, as locked in the vault note Reference/Architecture `## Decisions
 
 | Id | Decision |
 |---|---|
-| P1 | "Start like Kira Kira" means the Kira factory loop, the process, not the Kira Kira look |
+| P1 | Adopt the existing workflow and give Pluribus its own visual design |
 | F1 | Ordinary omp sessions build v0 until Pluribus works one issue end to end (PLU-111); then the factory works its own backlog |
-| F2 | Pluribus is the first project; Kira moves over once Pluribus matches Kira's baseline (PLU-132) |
+| F2 | Pluribus is the first project; the existing factory moves over once Pluribus matches its baseline (PLU-132) |
 | F3 | Restructure the Pluribus repo in place |
 | F4 | Build the engine in Pluribus, borrowing designs |
 | F5 | T3 first behind a driver interface; own runner and thread view later |
@@ -36,7 +36,7 @@ Noah's answers, as locked in the vault note Reference/Architecture `## Decisions
 | W3 | Warp's file layout, extended |
 | W4 | Intake: GitHub events, cron, signed webhooks, a UI request box, an API and an MCP endpoint |
 | W5 | Merge into `dev` after CI and review; `main` stays Noah's, per project |
-| W6 | Kira's rule when unsure: look it up, default and record, or hand over |
+| W6 | this rule when unsure: look it up, default and record, or hand over |
 | W7 | Spec approval for features, not fixes, set per project |
 | W8 | ntfy push and a daily digest |
 | E1 | Delivery metrics plus one or two judge scorers |
@@ -52,9 +52,9 @@ Three planning decisions sit beside these, made in the omp planning session the 
 
 ## Why
 
-- The loop works in Kira; its failures are in plumbing that a server can own: claims, capacity, merges and a store that is not GitHub labels (Kira research, section 9).
+- The loop works in the reference project; its failures are in plumbing that a server can own: claims, capacity, merges and a store that is not GitHub labels (prior research, section 9).
 - Pluribus is a desktop chat app, and a factory needs a server at its centre (decision site, F3).
-- No open-source factory covers the whole target, so the engine is built here and designs are borrowed from Warp Factories, Kira's factory, T3 Code and omp (F4).
+- No open-source factory covers the whole target, so the engine is built here and designs are borrowed from Warp Factories, the original factory, T3 Code and omp (F4).
 - TypeScript on Bun because the agents, the UI and the tooling around them are already TypeScript, and Noah wants the server easy to read and manage (F6).
 - Anthropic's legal page names only its own binary for using a Claude plan login outside its apps, so Claude runs through `claude` and nothing else (decision site, A1 and A2).
 

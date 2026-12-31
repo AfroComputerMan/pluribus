@@ -58,7 +58,24 @@ service, installation on devices, updates and rollback. See the
 [product overview](docs/product.md), [architecture](docs/technical.md) and
 [decision record](docs/adr/0008-installable-factory-client.md).
 
-Use **Home → New project** to start a local board or pick a repository.
+Home lists every factory and its active work, queue, questions and merges over
+the last 30 days. **Add factory** accepts a GitHub repository visible to the
+server’s signed-in `gh` account. This reads open issues and pull requests
+linked to closed issues. A factory tracks the latest 100 open issues and
+backfills recent merges. Adding one never starts agents or grants write access.
+The original checkout remains available alongside added factories.
+
+Each factory has its own SQLite board, drafts, grades and history. Device
+access is shared. Configure GitHub and paired devices under **Global settings**.
+For a repository added through Home, place an optional definition at
+`~/.local/share/pluribus/config/<numeric GitHub repository ID>/factory.yaml`
+with its worker and automation folders. Private `config/icons.json` can map
+`owner/repository` to a small PNG or WebP data URL. Restart to reload icons.
+
+Open a factory and use **Overview → New project** to start a local board, search the repository list,
+or paste a GitHub repository URL. A repository name is saved on this server.
+Adding it grants no access and starts no automations. The live factory is
+configured separately using the checkout and definition paths above.
 The live server lists repositories visible to its signed-in GitHub CLI user.
 All paired devices share projects, tasks, drafts and settings. Only pair
 people you trust. A task starts in Backlog and records status changes and notes.

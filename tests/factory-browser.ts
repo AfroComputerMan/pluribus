@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempDisposableSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { chromium } from "playwright";
 
@@ -19,6 +20,25 @@ try {
     using temp = mkdtempDisposableSync(scratch + "/run-");
     const home = temp.path;
     const data = home + "/.local/share/pluribus/sample";
+    const config = home + "/.local/share/pluribus/config";
+    mkdirSync(config, { recursive: true });
+    const icon =
+      "data:image/png;base64," +
+      Buffer.from(await Bun.file("src-tauri/icons/128x128.png").arrayBuffer()).toString("base64");
+    writeFileSync(config + "/icons.json", JSON.stringify({ "sample/orchard": icon }));
+    const questionId = createHash("sha256")
+      .update("Which address should appear on receipts?")
+      .digest("hex");
+    writeFileSync(
+      home + "/gh",
+      `#!/bin/sh
+case "$2" in
+  repos/sample/store) echo '[42,"sample/store"]' ;;
+  graphql) echo '{"data":{"repository":{"databaseId":42,"open":{"nodes":[{"number":1,"title":"Store inventory","labels":{"nodes":[{"name":"needs-info"}]},"timelineItems":{"nodes":[]},"comments":{"nodes":[{"id":"${questionId}","body":"Confirm the stock count <!-- factory:handover -->","createdAt":"2026-01-01T00:00:00Z"}]},"closedByPullRequestsReferences":{"nodes":[]}}]},"closed":{"nodes":[]}}}}' ;;
+  *) exit 1 ;;
+esac`,
+      { mode: 0o700 },
+    );
     const page = await browser.newPage();
     const server = port();
     const client = split ? port() : server;
@@ -28,7 +48,7 @@ try {
     async function launch(PORT: string, ...args: string[]) {
       const child = Bun.spawn(["bin/pluribus", ...args], {
         env: {
-          PATH: process.env.PATH,
+          PATH: home + ":" + process.env.PATH,
           HOME: home,
           FACTORY_PATH: "",
           DEFINITION_PATH: "",
@@ -53,6 +73,19 @@ try {
       assert.equal(await page.getByLabel("Server address").inputValue(), address);
       await page.getByLabel("Pairing code").fill(await Bun.file(data + "/pair").text());
       await page.getByRole("button", { name: "Connect" }).click();
+      await page.getByRole("heading", { name: "Factories" }).waitFor();
+      const rail = page.locator(".rail");
+      const orchard = rail.getByRole("link", { name: "Orchard · Sample" });
+      await orchard.locator("img").waitFor({ timeout: 3000 });
+      await rail.getByTitle("Add factory").click();
+      await page.getByLabel("GitHub repository").fill("sample/store");
+      await page.getByLabel("Factory name").fill("Store");
+      await page.getByRole("button", { name: "Create factory" }).click();
+      await page.locator(".factory-list a").filter({ hasText: "sample/store" }).click();
+      await page.locator("nav").getByRole("link", { name: "Runs", exact: true }).click();
+      await page.locator("main .runrow").getByText("Store inventory").waitFor();
+      assert.equal(await page.locator("main .runrow").count(), 1);
+      await orchard.click();
       await page.getByRole("heading", { name: "Waiting on you" }).waitFor();
       await page.getByTitle("Check connection").click();
       await page.getByText(/Server responded in/).waitFor();
@@ -67,6 +100,9 @@ try {
       await page.locator("nav").getByRole("link", { name: "Task board" }).click();
       const live = page.locator(".pm-card").filter({ hasText: "Keep draft orders offline" });
       await live.getByText("issue-2-offline-orders").waitFor();
+      assert.equal(await orchard.getAttribute("aria-current"), "true");
+      assert.equal(await orchard.locator("img").getAttribute("src"), icon);
+      assert.equal(await page.locator(".side strong img").getAttribute("src"), icon);
       const done = page
         .locator(".pm-board section")
         .filter({ has: page.locator("strong").filter({ hasText: "Done" }) });
@@ -74,9 +110,13 @@ try {
       await done.getByText("Keep draft orders offline").waitFor();
       await live.getByRole("combobox").selectOption("Auto");
       await done.getByText("Keep draft orders offline").waitFor({ state: "detached" });
-      await page.getByTitle("Home", { exact: true }).click();
+      await page.locator("nav").getByRole("link", { name: "Overview" }).click();
       await page.getByRole("button", { name: "New project" }).click();
-      await page.getByLabel("Project name").fill("Orchard");
+      const repository = page.getByLabel("GitHub repository (optional)");
+      await repository.fill("https://example.org/example/shop");
+      assert(await page.getByRole("button", { name: "Create project" }).isDisabled());
+      await repository.fill("https://github.com/example/Orchard.git");
+      await page.getByPlaceholder("Orchard", { exact: true }).waitFor();
       await page.getByRole("button", { name: "Create project" }).click();
       await page.getByRole("heading", { name: "Task board" }).waitFor();
       await page.getByRole("button", { name: "New task" }).first().click();
@@ -125,7 +165,16 @@ try {
       await changing.getByText("Build", { exact: true }).waitFor();
       assert.equal(await page.locator('main a[href^="#run/"]').count(), 9);
       assert.equal(await page.evaluate(() => performance.timeOrigin), load);
-      await page.locator("nav").getByRole("link", { name: "Factory settings" }).click();
+      await rail.getByRole("link", { name: "Store" }).click();
+      await page.locator("nav").getByRole("link", { name: "Task board" }).click();
+      await page.locator(".pm-card").getByText("Store inventory").waitFor();
+      assert.equal(await page.getByText("Check receipts").count(), 0);
+      await page.locator("nav").getByRole("link", { name: "Runs", exact: true }).click();
+      await page.locator("main .runrow").getByText("Store inventory").click();
+      await page.locator("main h1").filter({ hasText: "Store inventory" }).waitFor();
+      assert.equal(await page.getByLabel("Your answer").inputValue(), "");
+      await page.getByTitle("Home", { exact: true }).click();
+      await page.locator("nav").getByRole("link", { name: "Global settings" }).click();
       page.once("dialog", (dialog) => dialog.accept());
       await page.getByRole("button", { name: "Revoke" }).click();
       await page.getByText(/Code refused or expired/).waitFor();

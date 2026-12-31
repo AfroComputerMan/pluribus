@@ -1,3 +1,4 @@
+import { Factories, FactoryIcon } from "./factories";
 import { Projects } from "./projects";
 import Markdown from "react-markdown";
 import { dateTime, retroTitle } from "./date";
@@ -7,6 +8,7 @@ import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   House,
+  Plus,
   ChartNoAxesCombined,
   Workflow,
   Boxes,
@@ -139,6 +141,10 @@ function Connect({ status }: { status: string }) {
 }
 function Shell({ data, status }: { data: Frame; status: string }) {
   const { runs, page, meta } = data;
+  const selected = new URLSearchParams(location.search).get("factory");
+  const global = !selected && (page === "home" || page === "settings");
+  const active = global ? undefined : data.factories?.find((f) => f.id === (selected ?? "main"));
+  const title = global ? "Pluribus" : meta.name;
   const dialog = useRef<HTMLDialogElement>(null);
   const [ping, check] = useState(0);
   const [reply, respond] = useState("");
@@ -162,16 +168,20 @@ function Shell({ data, status }: { data: Frame; status: string }) {
   const [open, toggle] = useState(false);
   const [dark, theme] = useState(document.documentElement.dataset.theme === "dark");
   const run = page.startsWith("run/") ? runs[0] : undefined;
-  const name = page.startsWith("run/")
-    ? "Runs"
-    : nav.find(([label]) => slug(label) === page.split("/")[0])?.[0] || "Home";
+  const name = global
+    ? page === "home"
+      ? "Factories"
+      : "Global settings"
+    : page.startsWith("run/")
+      ? "Runs"
+      : nav.find(([label]) => slug(label) === page.split("/")[0])?.[0] || "Home";
   const [, refresh] = useState(0);
   useEffect(() => {
     const id = setInterval(() => refresh((n) => n + 1), 30000);
     return () => clearInterval(id);
   }, []);
   const stale = !!meta.updated && Date.now() - Date.parse(meta.updated) > 6 * 60000;
-  const alert = !!status || stale || !!meta.warning?.includes("Source offline");
+  const alert = !!status || (!global && (stale || !!meta.warning?.includes("Source offline")));
   const automatic = useRef(false);
   useEffect(() => {
     if (alert) {
@@ -211,12 +221,27 @@ function Shell({ data, status }: { data: Frame; status: string }) {
         }}
       >
         <section className="rail">
-          <a title="Home" className={page === "home" ? "on" : ""} href="#home">
+          <a title="Home" className={global && page === "home" ? "on" : ""} href="?global#home">
             <House />
           </a>
           <hr />
-          <a title={meta.name} href="#runs" className="avatar">
-            {meta.name[0]}
+          {data.factories?.map((f) => (
+            <a
+              key={f.id}
+              title={f.name}
+              aria-label={f.name}
+              aria-current={active === f || undefined}
+              href={"?factory=" + f.id + "#home"}
+            >
+              {f.repo && data.icons?.[f.repo.toLowerCase()] ? (
+                <FactoryIcon data={data} repo={f.repo} size={23} />
+              ) : (
+                <span className="avatar">{f.name[0]}</span>
+              )}
+            </a>
+          ))}
+          <a title="Add factory" aria-label="Add factory" href="?add-factory#home">
+            <Plus />
           </a>
           <div className="space" />
           <button
@@ -234,49 +259,75 @@ function Shell({ data, status }: { data: Frame; status: string }) {
         </section>
         <section className="side">
           <strong>
-            <Boxes />
-            {meta.name}
+            {active ? <FactoryIcon data={data} repo={active.repo} size={21} /> : <Boxes />}
+            {title}
           </strong>
-          {nav.map(([label, Icon]) => (
-            <a key={label} className={name === label ? "on" : ""} href={"#" + slug(label)}>
-              <Icon />
-              {label}
-            </a>
-          ))}
-          <hr />
-          <small>
-            <MessageCircleQuestion />
-            Questions · {data.questions?.length ?? 0}
-          </small>
-          {data.questions?.map((q) => (
-            <a key={q.id} href={"#run/" + q.id} title={q.title}>
-              <span className="truncate">{q.title}</span>
-            </a>
-          ))}
-          <small>
-            <Kanban />
-            Active tasks
-          </small>
-          {data.tasks?.map((t) => (
-            <a key={t.id} href={"#board/" + t.id}>
-              <span className="truncate">{t.title}</span>
-            </a>
-          ))}
-          {data.active?.slice(0, 3).map((t) => (
-            <a key={t.id} href={"#run/" + t.id} title={t.title}>
-              <span className="truncate">{t.title}</span>
-              <code>{t.stage}</code>
-            </a>
-          ))}
-          <small>
-            <Target />
-            Evaluations
-          </small>
-          {data.evaluations?.map((r, i) => (
-            <a key={i} href={"#self-improvement/" + i}>
-              <span className="truncate">{retroTitle(r)}</span>
-            </a>
-          ))}
+          {global ? (
+            <>
+              <a href="#home" className={page === "home" ? "on" : ""}>
+                <House />
+                Factories
+              </a>
+              <a href="#settings" className={page === "settings" ? "on" : ""}>
+                <Settings />
+                Global settings
+              </a>
+              <hr />
+              {data.factories?.map((f) => (
+                <a key={f.id} href={"?factory=" + f.id + "#home"}>
+                  <FactoryIcon data={data} repo={f.repo} />
+                  {f.name}
+                </a>
+              ))}
+            </>
+          ) : (
+            <>
+              <a href="#home" className={page === "home" ? "on" : ""}>
+                <Boxes />
+                Overview
+              </a>
+              {nav.map(([label, Icon]) => (
+                <a key={label} className={name === label ? "on" : ""} href={"#" + slug(label)}>
+                  <Icon />
+                  {label}
+                </a>
+              ))}
+              <hr />
+              <small>
+                <MessageCircleQuestion />
+                Questions · {data.questions?.length ?? 0}
+              </small>
+              {data.questions?.map((q) => (
+                <a key={q.id} href={"#run/" + q.id} title={q.title}>
+                  <span className="truncate">{q.title}</span>
+                </a>
+              ))}
+              <small>
+                <Kanban />
+                Active tasks
+              </small>
+              {data.tasks?.map((t) => (
+                <a key={t.id} href={"#board/" + t.id}>
+                  <span className="truncate">{t.title}</span>
+                </a>
+              ))}
+              {data.active?.slice(0, 3).map((t) => (
+                <a key={t.id} href={"#run/" + t.id} title={t.title}>
+                  <span className="truncate">{t.title}</span>
+                  <code>{t.stage}</code>
+                </a>
+              ))}
+              <small>
+                <Target />
+                Evaluations
+              </small>
+              {data.evaluations?.map((r, i) => (
+                <a key={i} href={"#self-improvement/" + i}>
+                  <span className="truncate">{retroTitle(r)}</span>
+                </a>
+              ))}
+            </>
+          )}
         </section>
       </nav>
       {open && <button className="shade" aria-label="Close menu" onClick={() => toggle(false)} />}
@@ -285,9 +336,9 @@ function Shell({ data, status }: { data: Frame; status: string }) {
           <button title="Toggle navigation" onClick={() => toggle(!open)}>
             <PanelLeft />
           </button>
-          <span className="truncate">{meta.name}</span>
+          <span className="truncate">{title}</span>
           <ChevronRight />
-          <a href={"#" + slug(name)}>{name}</a>
+          <a href={"#" + (global ? page : slug(name))}>{name}</a>
           {run && (
             <>
               <ChevronRight />
@@ -316,9 +367,11 @@ function Shell({ data, status }: { data: Frame; status: string }) {
             <a href="#connect">Connect to another server</a>
           </dialog>
         </header>
-        {meta.warning && <div className="notice">{meta.warning}</div>}
+        {!global && meta.warning && <div className="notice">{meta.warning}</div>}
         <article key={page}>
-          {page === "metrics" ? (
+          {global && page === "home" ? (
+            <Factories data={data} action={client.action} />
+          ) : page === "metrics" ? (
             <Metrics data={data} />
           ) : page === "blueprint" ? (
             <>

@@ -11,9 +11,12 @@ const labels: Record<string, [string, string]> = {
   "agent-working": ["Engineering", "An agent claimed the issue."],
   "ready-for-agent": ["Queued", "Ready for an agent to claim."],
 };
-const query = `query($owner:String!, $name:String!, $after:String, $backfill:Boolean!, $since:DateTime) {
+const query = (
+  generic: boolean,
+) => `query($owner:String!, $name:String!, $after:String, $backfill:Boolean!, $since:DateTime) {
   repository(owner:$owner,name:$name) {
-    open:issues(first:100,states:OPEN,labels:${JSON.stringify(Object.keys(labels))},orderBy:{field:UPDATED_AT,direction:DESC}) @skip(if:$backfill) {totalCount nodes{...work}}
+    databaseId
+    open:issues(first:100,states:OPEN${generic ? "" : ",labels:" + JSON.stringify(Object.keys(labels))},orderBy:{field:UPDATED_AT,direction:DESC}) @skip(if:$backfill) {totalCount nodes{...work}}
     closed:issues(first:100,after:$after,filterBy:{since:$since},states:CLOSED,orderBy:{field:UPDATED_AT,direction:DESC}) {pageInfo{hasNextPage endCursor} nodes{...work}}
   }
 }
@@ -59,13 +62,19 @@ function timeline(events: Run["events"]) {
   });
 }
 
-function runsFor(issue: Issue, closed: boolean, base: string): Run[] {
+function runsFor(issue: Issue, closed: boolean, base: string, generic = false): Run[] {
   const { number, title } = issue;
   const tags = issue.labels.nodes.map((l) => l.name);
   const past = issue.timelineItems.nodes.map((e) => e.label.name);
+  const prs = issue.closedByPullRequestsReferences.nodes;
+  const matching = generic
+    ? prs
+    : prs.filter((p) => p.headRefName.split("/").at(-1)?.startsWith(`issue-${number}-`));
+  const own = matching.find((p) => p.state === "OPEN") ?? matching[0] ?? prs[0];
   const stage = closed
     ? "Merged"
-    : labels[Object.keys(labels).find((l) => tags.includes(l)) ?? ""]?.[0];
+    : (labels[Object.keys(labels).find((l) => tags.includes(l)) ?? ""]?.[0] ??
+      (generic ? (own?.state === "OPEN" ? "Review" : "Queued") : undefined));
   if (!stage) return [];
   const held = stage === "Needs info" || stage === "Human review";
   const events: Run["events"] = issue.timelineItems.nodes.flatMap(({ label, createdAt }) =>
@@ -74,11 +83,6 @@ function runsFor(issue: Issue, closed: boolean, base: string): Run[] {
       : [],
   );
   const claim = events.find((e) => e.stage === "Engineering")?.at;
-  const prs = issue.closedByPullRequestsReferences.nodes;
-  const matching = prs.filter((p) =>
-    p.headRefName.split("/").at(-1)?.startsWith(`issue-${number}-`),
-  );
-  const own = matching.find((p) => p.state === "OPEN") ?? matching[0] ?? prs[0];
   const comments = [
     ...issue.comments.nodes,
     ...prs.flatMap((p) =>
@@ -224,7 +228,7 @@ async function command(...cmd: string[]) {
 
 function cache(db: Database, repo: string, warnings: string[]) {
   db.run(
-    "CREATE TABLE IF NOT EXISTS kira_cache (key TEXT PRIMARY KEY, updated INTEGER, data TEXT, stale INTEGER)",
+    "CREATE TABLE IF NOT EXISTS source_cache (key TEXT PRIMARY KEY, updated INTEGER, data TEXT, stale INTEGER)",
   );
   return async function cached<T>(
     source: string,
@@ -233,7 +237,7 @@ function cache(db: Database, repo: string, warnings: string[]) {
     empty: T,
   ): Promise<T> {
     const key = repo + ":" + source;
-    const row = db.query("SELECT * FROM kira_cache WHERE key=?").get(key) as {
+    const row = db.query("SELECT * FROM source_cache WHERE key=?").get(key) as {
       updated: number;
       data: string;
       stale: number;
@@ -247,7 +251,7 @@ function cache(db: Database, repo: string, warnings: string[]) {
       } catch {
         stale = 1;
       }
-      db.run("INSERT OR REPLACE INTO kira_cache VALUES (?,?,?,?)", [
+      db.run("INSERT OR REPLACE INTO source_cache VALUES (?,?,?,?)", [
         key,
         Date.now(),
         JSON.stringify(data),
@@ -451,14 +455,18 @@ async function localReports(sessions: string, path: string, base: string, read: 
   return { proposals: proposals.sort((a, b) => b.at.localeCompare(a.at)), rows, windows };
 }
 
-export async function kira(
-  path: string,
+export async function readFactory(
+  path: string | { repo: string; id: number },
   db: Database,
   read = command,
   sessions = process.env.FACTORY_SESSIONS ?? join(homedir(), ".omp/factory-sessions"),
 ): Promise<Factory> {
-  const remote = await read("git", "-C", path, "remote", "get-url", "origin");
-  const repo = remote.match(/github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?$/)?.[1];
+  const generic = typeof path !== "string";
+  const repo = generic
+    ? path.repo
+    : (await read("git", "-C", path, "remote", "get-url", "origin")).match(
+        /github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?$/,
+      )?.[1];
   if (!repo) throw Error("Expected a GitHub origin for the factory checkout");
   const [owner, name] = repo.split("/") as [string, string];
   const base = "https://github.com/" + repo;
@@ -488,14 +496,15 @@ export async function kira(
         ...(after ? ["-f", "after=" + after] : []),
         ...(since ? ["-f", "since=" + since] : []),
         "-f",
-        "query=" + query,
+        "query=" + query(generic),
       ),
     );
     if (json.errors) throw Error("Partial response");
+    if (generic && json.data.repository.databaseId !== path.id) throw Error("Repository changed");
     const { open, closed } = json.data.repository;
     return {
-      active: after ? [] : open.nodes.flatMap((i: Issue) => runsFor(i, false, base)),
-      history: closed.nodes.flatMap((i: Issue) => runsFor(i, true, base)),
+      active: after ? [] : open.nodes.flatMap((i: Issue) => runsFor(i, false, base, generic)),
+      history: closed.nodes.flatMap((i: Issue) => runsFor(i, true, base, generic)),
       truncated: !!open && open.totalCount > open.nodes.length,
       updated: new Date().toISOString(),
       coverageStart: closed.nodes.at(-1)?.updatedAt,
@@ -539,11 +548,16 @@ export async function kira(
     },
     empty,
   );
-  const local = await cached("Reports", 300000, () => localReports(sessions, path, base, read), {
-    rows: [],
-    proposals: [],
-    windows: [],
-  });
+  if (
+    archive.after &&
+    archive.coverageStart &&
+    Date.parse(archive.coverageStart) >= Date.now() - 30 * 86400000
+  )
+    warnings.push("Loading older merges. The 30-day total is still updating.");
+  const emptyReports = { rows: [], proposals: [], windows: [] };
+  const local = generic
+    ? emptyReports
+    : await cached("Reports", 300000, () => localReports(sessions, path, base, read), emptyReports);
   let coverageStart = archive.coverageStart ?? latest.coverageStart;
   for (const { start, end } of (local.windows ?? []).sort((a, b) =>
     b.start.localeCompare(a.start),
@@ -560,23 +574,25 @@ export async function kira(
     ids.add(row.id);
     runs.push(row);
   }
-  const links = await cache(db, repo + ":2", warnings)<Record<string, string>>(
-    "T3",
-    600000,
-    async () => {
-      const threads: { threadId: string; link: string }[] = JSON.parse(
-        await read("t3", "thread", "list", "--project", path, "--json"),
+  const links: Record<string, string> = generic
+    ? {}
+    : await cache(db, repo + ":2", warnings)<Record<string, string>>(
+        "T3",
+        600000,
+        async () => {
+          const threads: { threadId: string; link: string }[] = JSON.parse(
+            await read("t3", "thread", "list", "--project", path, "--json"),
+          );
+          return Object.fromEntries(
+            threads
+              .filter((t) => /^https:\/\/app\.t3\.codes\/threads\//.test(t.link))
+              .map((t) => [t.threadId, t.link]),
+          );
+        },
+        {},
       );
-      return Object.fromEntries(
-        threads
-          .filter((t) => /^https:\/\/app\.t3\.codes\/threads\//.test(t.link))
-          .map((t) => [t.threadId, t.link]),
-      );
-    },
-    {},
-  );
   for (const r of runs) {
-    if (r.historyOnly) continue;
+    if (generic || r.historyOnly) continue;
     const dir = join(sessions, "issue-" + r.id.split("-")[0]);
     if (!r.merged) {
       const markers = [".live", ".parked", ".questions"];
@@ -615,7 +631,7 @@ export async function kira(
   );
   return {
     name: name.charAt(0).toUpperCase() + name.slice(1),
-    newIssue: base + "/issues/new?labels=ready-for-agent",
+    newIssue: base + (generic ? "/issues/new" : "/issues/new?labels=ready-for-agent"),
     updated: latest.updated,
     coverageStart,
     proposals: local.proposals,

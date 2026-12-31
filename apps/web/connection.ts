@@ -45,11 +45,15 @@ export function connect(update: (view: Frame | undefined, status: string) => voi
     if (!key) return update(undefined, "");
     let ws;
     try {
-      ws = new WebSocket(endpoint(address));
+      const url = new URL(endpoint(address));
+      const factory = new URLSearchParams(location.search).get("factory");
+      if (factory) url.searchParams.set("factory", factory);
+      ws = new WebSocket(url);
     } catch {
       return update(undefined, "Use HTTPS or a loopback address.");
     }
     socket = ws;
+    let factories: Frame["factories"], icons: Frame["icons"];
     ws.onopen = () => subscribe();
     ws.onmessage = (e) => {
       if (socket !== ws) return;
@@ -64,6 +68,10 @@ export function connect(update: (view: Frame | undefined, status: string) => voi
       } catch {
         return ws.close(4400);
       }
+      factories = data.factories ?? factories;
+      icons = data.icons ?? icons;
+      data.factories = factories;
+      data.icons = icons;
       pairing = false;
       if (data.token) {
         key = localStorage.credential = data.token;
@@ -79,6 +87,10 @@ export function connect(update: (view: Frame | undefined, status: string) => voi
     };
     ws.onclose = (e) => {
       if (ws !== socket) return;
+      if (e.code === 4404) {
+        location.replace("?global#home");
+        return;
+      }
       if (e.code === 4401 || e.code === 4400) {
         localStorage.removeItem("credential");
         key = "";

@@ -1,5 +1,5 @@
 import { loadDefinition, sampleDefinition } from "../../packages/definition";
-import { kira, detail } from "./kira";
+import { readFactory, detail } from "./github-factory";
 import { Database } from "bun:sqlite";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -35,7 +35,7 @@ if (MODE === "client") {
   let tick = 0;
   async function refresh() {
     try {
-      const data = FACTORY_PATH ? await kira(FACTORY_PATH, db) : sample(tick++);
+      const data = FACTORY_PATH ? await readFactory(FACTORY_PATH, db) : sample(tick++);
       const path = process.env.DEFINITION_PATH || (FACTORY_PATH ? undefined : sampleDefinition);
       if (path) data.definition = loadDefinition(path, db);
       app.publish(data);
@@ -43,6 +43,7 @@ if (MODE === "client") {
       app.stale();
       console.warn("Source unavailable. Retrying.");
     }
+    app.refreshFactories();
     setTimeout(refresh, 15000);
   }
   await refresh();

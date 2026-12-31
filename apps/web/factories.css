@@ -1,0 +1,113 @@
+.factory-totals,
+.factory-counts {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  font-variant-numeric: tabular-nums;
+}
+.factory-totals {
+  padding: 20px 0;
+  border-block: 1px solid var(--line);
+  margin-bottom: 32px;
+}
+.factory-totals div + div {
+  padding-left: 12%;
+  border-left: 1px solid var(--line);
+}
+.factories span,
+.factories p {
+  color: var(--sub);
+  font-size: 13px;
+}
+.factory-totals b {
+  display: block;
+  font-size: 30px;
+  letter-spacing: -1px;
+  font-weight: 550;
+}
+.factory-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 390px), 1fr));
+  gap: 16px;
+}
+.factory-list a {
+  display: grid;
+  gap: 20px;
+  padding: 20px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.factory-list a:hover {
+  border-color: var(--accent);
+}
+.factory-title,
+.factory-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.factory-title img,
+.pm-strip img {
+  border-radius: 7px;
+  object-fit: contain;
+}
+.factory-title strong {
+  font-size: 17px;
+}
+.factory-title > svg:first-child {
+  width: 36px;
+  height: 36px;
+  padding: 8px;
+  background: var(--on);
+  border-radius: 7px;
+}
+.factory-counts b {
+  display: block;
+  font-size: 18px;
+  font-weight: 550;
+}
+.factory-counts span {
+  font-size: 12px;
+}
+.factory-status {
+  gap: 7px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.factory-status i {
+  flex: none;
+  background: #49b382;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.factory-status.warn i {
+  background: var(--accent);
+}
+.factory-settings {
+  width: fit-content;
+  margin-top: 20px;
+  color: var(--sub);
+}
+.factories dialog {
+  margin: auto;
+  width: min(94vw, 460px);
+}
+@media (max-width: 550px) {
+  .factory-totals {
+    grid-template-columns: 1fr 1fr;
+    row-gap: 16px;
+    margin-bottom: 20px;
+  }
+  .factory-totals div:nth-child(3) {
+    border: none;
+    padding: 0;
+  }
+  .factory-list a {
+    padding: 14px;
+  }
+  .factory-counts {
+    gap: 6px;
+  }
+}
