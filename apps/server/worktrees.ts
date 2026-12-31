@@ -1,13 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { readlink, realpath, statfs } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { repoName, type WorkItem } from "../../packages/protocol";
 
-export async function execute(cmd: string[], signal: AbortSignal, input = "", env = {}) {
+export async function execute(cmd: string[], signal: AbortSignal, input = "") {
   const stopped = () => Error(`${cmd[0]} was stopped before it answered`);
   if (signal.aborted) throw stopped();
   const proc = Bun.spawn(cmd, {
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env },
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     stdin: Buffer.from(input),
     stdout: "pipe",
     stderr: "pipe",
@@ -30,15 +30,12 @@ export async function execute(cmd: string[], signal: AbortSignal, input = "", en
   return { code, out: out.trim(), err: err.trim() };
 }
 
-const gitWith =
-  (env = {}) =>
-  async (cwd: string, ...args: string[]) => {
-    const limit = AbortSignal.timeout(600000);
-    const { code, out, err } = await execute(["git", "-C", cwd, ...args], limit, "", env);
-    if (code) throw Error(err || `git ${args[0]} failed`);
-    return out;
-  };
-const git = gitWith();
+async function git(cwd: string, ...args: string[]) {
+  const limit = AbortSignal.timeout(600000);
+  const { code, out, err } = await execute(["git", "-C", cwd, ...args], limit);
+  if (code) throw Error(err || `git ${args[0]} failed`);
+  return out;
+}
 
 export function branchName({ id, title }: Pick<WorkItem, "id" | "title">) {
   const words = title.toLowerCase().match(/[a-z0-9]+/g) ?? [];
@@ -87,14 +84,15 @@ export async function clone(repos: string, repo: string, remote: string) {
 
 export async function removeWorktree(path: string) {
   if (!existsSync(path)) return;
-  const index = join(await git(path, "rev-parse", "--absolute-git-dir"), "index-of-head");
-  const fromHead = gitWith({ GIT_INDEX_FILE: index });
-  await fromHead(path, "read-tree", "HEAD");
   const flags = ["--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=normal"];
-  const entries = (await fromHead(path, "status", ...flags)).split("\0").filter(Boolean);
-  const changed = entries.find((entry) => !/^ ?D |^!! .*\/$/.test(entry));
-  if (changed)
-    return `Its worktree has ${changed.replace(/^ ?\S+ /, "")}, which is not committed as it is`;
+  const status = await git(path, "status", ...flags);
+  const tags = await git(path, "ls-files", "-v", "-z");
+  const onDisk = (e: string) => lstatSync(join(path, e.slice(2)), { throwIfNoEntry: false });
+  const unsure =
+    status.split("\0").find((e) => e && !/^!! .*\/$/.test(e)) ??
+    tags.split("\0").find((e) => /^[a-z]/.test(e) || (e.startsWith("S ") && onDisk(e)));
+  const file = unsure?.replace(/^ ?\S+ +/, "");
+  if (file) return `Its worktree has ${file}, which may not be committed as it is`;
   if (!(await git(path, "for-each-ref", "--count=1", "--contains=HEAD", "refs/remotes")))
     return "Its worktree has a commit that was never pushed";
   await git(path, "worktree", "remove", path);

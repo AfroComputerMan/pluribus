@@ -74,11 +74,12 @@ test("a worktree stays while a file in it is not in its last commit as it is", a
   await Bun.write(join(main, "a.txt"), "a");
   await Bun.write(join(main, "src/b.txt"), "b");
   await Bun.write(join(main, "docs/c.txt"), "c");
+  symlinkSync("a.txt", join(main, "link"));
   await git(main, "add", ".");
   await git(main, "commit", "-q", "-m", "start");
   await git(main, "update-ref", "refs/remotes/origin/dev", "HEAD");
   await git(main, "worktree", "add", "-q", path);
-  const kept = (file: string) => `Its worktree has ${file}, which is not committed as it is`;
+  const kept = (file: string) => `Its worktree has ${file}, which may not be committed as it is`;
 
   await git(path, "mv", "a.txt", "b.txt");
   expect(await removeWorktree(path)).toBe(kept("b.txt"));
@@ -90,9 +91,7 @@ test("a worktree stays while a file in it is not in its last commit as it is", a
   await Bun.write(join(path, "a.txt"), "staged");
   await git(path, "add", "a.txt");
   await Bun.write(join(path, "a.txt"), "a");
-  const before = await git(path, "status", "--porcelain");
-  await expect(removeWorktree(path)).rejects.toThrow("modified or untracked");
-  expect(await git(path, "status", "--porcelain")).toBe(before);
+  expect(await removeWorktree(path)).toBe(kept("a.txt"));
   await git(path, "reset", "-q", "--hard");
 
   for (const hide of ["assume-unchanged", "skip-worktree"]) {
@@ -103,6 +102,23 @@ test("a worktree stays while a file in it is not in its last commit as it is", a
     await git(path, "update-index", "--no-" + hide, "a.txt");
     await git(path, "checkout", "-q", "a.txt");
   }
+
+  unlinkSync(join(path, "a.txt"));
+  expect(await removeWorktree(path)).toBe(kept("a.txt"));
+  await git(path, "checkout", "-q", "a.txt");
+  await git(path, "update-index", "--assume-unchanged", "a.txt");
+  unlinkSync(join(path, "a.txt"));
+  expect(await removeWorktree(path)).toBe(kept("a.txt"));
+  await git(path, "update-index", "--no-assume-unchanged", "a.txt");
+  await git(path, "checkout", "-q", "a.txt");
+
+  await git(path, "update-index", "--skip-worktree", "link");
+  unlinkSync(join(path, "link"));
+  symlinkSync("gone", join(path, "link"));
+  expect(await removeWorktree(path)).toBe(kept("link"));
+  unlinkSync(join(path, "link"));
+  symlinkSync("a.txt", join(path, "link"));
+  await git(path, "update-index", "--no-skip-worktree", "link");
 
   await Bun.write(join(path, "new/c.txt"), "new");
   expect(await removeWorktree(path)).toBe(kept("new/"));
@@ -124,6 +140,7 @@ test("a worktree stays while a file in it is not in its last commit as it is", a
   await Bun.write(join(sparse, "src/b.txt"), "local edit");
   expect(await removeWorktree(sparse)).toBe(kept("src/b.txt"));
   await Bun.write(join(sparse, "src/b.txt"), "b");
+  await git(sparse, "update-index", "--no-assume-unchanged", "src/b.txt");
   expect(await removeWorktree(sparse)).toBeUndefined();
   expect(existsSync(sparse)).toBe(false);
 });

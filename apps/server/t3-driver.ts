@@ -142,31 +142,32 @@ export function t3Driver(
         const taken = "Another server already starts agents from this data folder. Stop it first";
         throw Error(taken, { cause });
       }
-      const held = runs.reserve({
-        item,
-        driver: "t3",
-        agent: agent.name,
-        branch: branchName(workItem),
-      });
-      const project = await clone(repos, repo, remote);
-      await t3(["project", "add", "--title", repo, project]).catch((error) => {
-        if (!String(error).includes("project already exists")) throw error;
-      });
-      let thread = runs.get(held.id).started ? await find(held, project) : undefined;
-      if (!thread) {
-        if (!runs.launching(held.id, agent.name))
-          throw Error("T3 may still be starting this run. Ask again in a minute");
-        const name = ["--title", `plu/${item} ${title}`, "--branch", held.branch];
-        const args = [...name, "--worktree", "origin/" + base, ...flags, "--json", project, "-"];
-        const started = await t3(["thread", "start", ...args], { input: prompt });
-        thread = JSON.parse(started).threadId;
-        if (typeof thread !== "string") throw Error("T3 did not name the thread it started");
+      row = runs.reserve({ item, driver: "t3", agent: agent.name, branch: branchName(workItem) });
+      if (!row.thread) {
+        const prepare = async () => {
+          const project = await clone(repos, repo, remote);
+          await t3(["project", "add", "--title", repo, project]).catch((error) => {
+            if (!String(error).includes("project already exists")) throw error;
+          });
+          return project;
+        };
+        const project = await prepare().catch(prepare);
+        let thread = row.started ? await find(row, project) : undefined;
+        if (!thread) {
+          if (!runs.launching(row.id, agent.name))
+            throw Error("T3 may still be starting this run. Ask again in a minute");
+          const name = ["--title", `plu/${item} ${title}`, "--branch", row.branch];
+          const args = [...name, "--worktree", "origin/" + base, ...flags, "--json", project, "-"];
+          const started = await t3(["thread", "start", ...args], { input: prompt });
+          thread = JSON.parse(started).threadId;
+          if (typeof thread !== "string") throw Error("T3 did not name the thread it started");
+        }
+        runs.launched(row.id, thread);
+        const harness = agent.harness.type;
+        log("driver.start", { run: row.id, item, driver: "t3", harness, thread });
+        await waitForWorktree(runs.get(row.id) as RunRef).catch(() => {});
+        row = runs.get(row.id);
       }
-      runs.launched(held.id, thread);
-      const harness = agent.harness.type;
-      log("driver.start", { run: held.id, item, driver: "t3", harness, thread });
-      await waitForWorktree(runs.get(held.id) as RunRef).catch(() => {});
-      row = runs.get(held.id);
     }
     if (row.agent !== agent.name) throw Error(`Item ${item} already has a run by ${row.agent}`);
     return row as RunRef;

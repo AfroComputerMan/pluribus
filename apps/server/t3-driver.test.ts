@@ -252,6 +252,10 @@ test("a run without a thread takes over only its own thread, and waits when T3 i
   t3.threads.pop();
   pastTheLease();
   expect((await driver.start(request)).thread).toBe("mcp:4");
+
+  t3.threads.push({ ...mine, threadId: "mcp:never", title: "plu/8 Next", branch: "plu/8-next" });
+  const next = await driver.start({ ...request, workItem: { id: 8, title: "Next" } });
+  expect(next).toMatchObject({ thread: "mcp:6", started: expect.any(String) });
 });
 
 test("a start that T3 answers without a thread is an error", async () => {
@@ -275,6 +279,33 @@ test("only one server at a time starts runs from a data folder", async () => {
   expect(await second.status(run)).toBe("running");
   first.lock.close();
   expect((await second.start(next)).thread).toBe("mcp:2");
+});
+
+test("a run another server saved while this one was still checking is returned as it is", async () => {
+  const t3 = setup();
+  const first = t3.open();
+  let restarted = false;
+  const fsType = async () => {
+    if (restarted) return 0;
+    restarted = true;
+    await first.start(request);
+    first.lock.close();
+    pastTheLease();
+    return 0;
+  };
+  expect((await t3.open({ fsType }, true).start(request)).thread).toBe("mcp:1");
+  expect(t3.launches()).toBe(1);
+});
+
+test("a project that a stopped server was still registering is asked for once more", async () => {
+  const t3 = setup();
+  t3.onCall = (args) => {
+    if (args[0] !== "project" || t3.calls.length > 1) return;
+    t3.answer(args);
+    return fails("invalid_command");
+  };
+  expect((await t3.open().start(request)).thread).toBe("mcp:1");
+  expect(t3.launches()).toBe(1);
 });
 
 test("a launch that never reached T3 is made again after 90 seconds, on the same row", async () => {
@@ -642,9 +673,9 @@ test("a worktree goes only when its run is over and nothing in it would be lost"
   Object.assign(t3.threads[0]!, { status: "completed", activeRunId: null });
 
   await Bun.write(join(path, "notes.txt"), "draft");
-  expect(await driver.remove(run)).toContain("not committed");
+  expect(await driver.remove(run)).toContain("may not be committed");
   git(path, "add", "notes.txt");
-  expect(await driver.remove(run)).toContain("not committed");
+  expect(await driver.remove(run)).toContain("may not be committed");
   git(path, "commit", "-q", "-m", "notes");
   expect(await driver.remove(run)).toContain("never pushed");
   expect(existsSync(join(path, "notes.txt"))).toBe(true);
