@@ -138,35 +138,31 @@ export function newsSince(
   { last, lastAt }: { last: string | null; lastAt: number },
   self: string,
 ) {
-  const news = {
-    touched: false,
-    labelled: false,
-    reopened: false,
-    labelledAt: 0,
-    reopenedAt: 0,
-    by: undefined as AuthenticatedActor | undefined,
-    newest: undefined as Happening | undefined,
-  };
+  type Change = { at: number; fresh: boolean; by?: AuthenticatedActor };
+  let reopened: Change | undefined;
+  let closed: Change | undefined;
+  let added: Change | undefined;
+  let changed: Change | undefined;
+  let newest: Happening | undefined;
   const used = timeline.findIndex(({ id }) => id === last);
   let open = timeline.find(({ label }) => !label)?.__typename !== "ReopenedEvent";
-  for (const [index, happening] of timeline.entries()) {
-    const { __typename, createdAt, label, actor: who } = happening;
+  for (const [index, event] of timeline.entries()) {
+    const { __typename, createdAt, label, actor: who } = event;
     const at = Date.parse(createdAt);
     const fresh = used < 0 ? at > lastAt : index > used;
-    if (fresh) news.newest = happening;
-    if (label && (who?.login === self || !factoryLabels.includes(label.name))) continue;
-    if (fresh && who) news.by = actor(who.__typename, who.login);
-    if (label) {
-      news.touched ||= fresh;
-      if (__typename !== "LabeledEvent" || !open) continue;
-      news.labelled ||= fresh;
-      news.labelledAt = at;
-    } else {
-      open = __typename === "ReopenedEvent";
-      if (!open) continue;
-      news.reopened ||= fresh;
-      news.reopenedAt = at;
+    if (fresh) newest = event;
+    const change = { at, fresh, by: who ? actor(who.__typename, who.login) : undefined };
+    if (__typename === "ReopenedEvent") {
+      reopened = change;
+      changed = undefined;
+      open = true;
+    } else if (__typename === "ClosedEvent") {
+      closed = change;
+      open = false;
+    } else if (open && label && who?.login !== self && factoryLabels.includes(label.name)) {
+      changed = change;
+      if (__typename === "LabeledEvent") added = change;
     }
   }
-  return news;
+  return { newest, reopened, closed, added, changed };
 }

@@ -54,7 +54,7 @@ Board pages receive the open items in the optional `workItems` field of a frame,
 
 The server stores the accepted delivery and the issues to read (`issue_marks`) in one transaction. It returns 202 before contacting GitHub. A second transaction applies the moves and clears the marks, so a restart can resume unfinished work. If storing fails, the server returns 500 and GitHub can redeliver the event. The `deliveries` table keeps rows for 30 days, with a limit of 1,000 rejected rows.
 
-The connector reads the current labels and the latest 100 label, close and reopen events in GitHub's order. A merge comes from a separate history. When timestamps tie, a merge takes precedence over a label and a reopening takes precedence over a merge.
+The connector reads the current labels and pages back through label, close and reopen events in GitHub's order. A merge comes from a separate history. When timestamps tie, a merge takes precedence over a label and a reopening takes precedence over a merge.
 
 [Pure functions](../apps/server/github-events.ts) translate between labels and stages. Labels other than these five are never touched.
 
@@ -66,10 +66,10 @@ The connector reads the current labels and the latest 100 label, close and reope
 | `ci-wait` | `agent-working`, `ci-wait` |
 | any open stage, waiting on you | `needs-info`, or `ready-for-human` when that is already there |
 
-- **From GitHub.** A label moves the item, and the item is added when it is new. Closing an issue as not planned or duplicate cancels it, also after a merge. A merged PR finishes the items of the issues that its `issue-<N>-…` branch or a closing word names, unless the issue got a factory label or was reopened after that merge. Reopening an issue starts its item over, and a new factory label brings a finished item back.
+- **From GitHub.** A factory label on an open issue can create or revive an item. Reopening clears the old approval, PR and waiting flag even if the issue has closed again by the time the connector reads it. Closing as not planned or duplicate cancels the item, even after a merge. A merged PR can finish an item through its GitHub closing link, an `issue-<N>-…` branch or a closing keyword in its body. A later reopening or a new factory label on the open issue starts another round.
 - **To GitHub.** A move made in Pluribus changes labels only in repositories named in `GITHUB_LABEL_REPOS`. Before each write the connector checks repository access, the item version and any newer webhooks for the issue. It stores and ignores the App's own events to avoid a loop.
 - **Which side wins.** `work_item_github` holds, per item, the newest event of the issue's history already used and the item version its labels stand for. Newer events by others move the item. Otherwise a newer item version is written to the labels. When both changed, GitHub wins.
-- **Reconcile.** At start and every hour the connector reads every open issue with a factory label, every issue whose item is still open, and the issues and merged PRs that changed since the pass before, less an hour. It repairs what a lost delivery missed, retries labels that could not be written, and finds the merges the App made itself. It alone acts on an open issue that lost all its factory labels. An issue closed as completed ends as done when a merged PR names it, else as cancelled.
+- **Reconcile.** At startup and hourly, the connector reads changed merges before it reads issues. It checks every open issue with a factory label, every open item's issue and any other issues updated since the last pass. Successive passes overlap by an hour. This catches missed deliveries and the App's own merges, and retries failed label writes. Only reconciliation acts on the removal of the last factory label. An issue closed as completed ends as done if a merged PR finished that round, otherwise as cancelled.
 
 ## Historical proposal, November 2026
 

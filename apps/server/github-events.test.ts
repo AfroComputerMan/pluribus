@@ -177,26 +177,23 @@ test("the news of an issue is what others did since the last event used", () => 
     happening("g", "LabeledEvent", 5, "bug"),
   ];
   const read = (last: string | null, second: number, from = timeline) => {
-    const { newest, by, ...news } = newsSince(from, { last, lastAt: at + second * 1000 }, self);
-    return [newest?.id, by?.name, ...Object.entries(news).flatMap(([k, v]) => (v ? [k] : []))];
+    return newsSince(from, { last, lastAt: at + second * 1000 }, "pluribus-factory");
   };
-  const self = "pluribus-factory";
-  const times = ["labelledAt", "reopenedAt"];
-  expect(read(null, 0)).toEqual(["g", "helper", "touched", "labelled", "reopened", ...times]);
-  expect(read("a", 1)).toEqual(["g", "helper", "touched", "reopened", ...times]);
-  expect(read("c", 2)).toEqual(["g", "helper", "touched", "reopened", ...times]);
-  expect(read("d", 2)).toEqual(["g", "helper", "touched", ...times]);
-  expect(read("e", 3)).toEqual(["g", undefined, ...times]);
-  expect(read("g", 5)).toEqual([undefined, undefined, ...times]);
-  expect(read("gone", 2)).toEqual(["g", "helper", "touched", ...times]);
-  expect(read("g", 5, timeline.slice(0, 3))).toEqual([undefined, undefined, "labelledAt"]);
-  expect(read(null, 0, timeline.slice(2, 4))).toEqual([
-    "d",
-    "helper",
-    "touched",
-    "reopened",
-    "reopenedAt",
-  ]);
+  expect(read(null, 0)).toMatchObject({
+    newest: { id: "g" },
+    added: { at: at + 1000, fresh: true },
+    closed: { at: at + 2000, by: { name: "sam" } },
+    reopened: { at: at + 2000, fresh: true, by: undefined },
+    changed: { at: at + 3000, by: { name: "helper" } },
+  });
+  expect(read("a", 1).added?.fresh).toBe(false);
+  expect(read("c", 2).reopened?.fresh).toBe(true);
+  expect(read("d", 2).reopened?.fresh).toBe(false);
+  expect(read("e", 3).changed?.fresh).toBe(false);
+  expect(read("g", 5).newest).toBeUndefined();
+  expect(read("gone", 2)).toMatchObject({ changed: { fresh: true }, reopened: { fresh: false } });
+  expect(read("g", 5, timeline.slice(0, 3)).newest).toBeUndefined();
+  expect(read(null, 0, timeline.slice(2, 4)).added).toBeUndefined();
 });
 
 test("a pull request names an issue by its branch or a closing word", () => {
