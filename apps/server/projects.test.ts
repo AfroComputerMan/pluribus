@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { projects, checkTarget } from "./projects";
 test("project tasks stay local by default and record transitions across restarts", async () => {
@@ -108,6 +108,49 @@ test("private organization registration targets one repository and rejects an un
     ).status,
   ).toBe(400);
   expect(() => projects(new Database(), "../shop")).toThrow();
+});
+
+test("with a webhook address the App asks for what the connector uses, and its secret is saved", async () => {
+  const hook = "https://hooks.example/webhooks/github";
+  for (const secret of ["made-up secret", null]) {
+    const db = new Database();
+    const board = projects(db, undefined, hook);
+    const reg = board.registration("https://board.example", () => true);
+    expect(JSON.parse(reg.manifest)).toEqual({
+      name: "pluribus-factory",
+      url: "https://board.example",
+      redirect_url: "https://board.example/github/callback",
+      public: false,
+      hook_attributes: { active: true, url: hook },
+      default_permissions: {
+        contents: "write",
+        issues: "write",
+        pull_requests: "write",
+        checks: "read",
+        actions: "read",
+        metadata: "read",
+      },
+      default_events: [
+        "issues",
+        "issue_comment",
+        "pull_request",
+        "pull_request_review",
+        "check_suite",
+        "workflow_run",
+      ],
+    });
+    const app = { id: 3, pem: "made-up key", slug: "pluribus-factory", webhook_secret: secret };
+    const fetched = spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(app));
+    const back = "https://board.example/github/callback?code=example&state=" + reg.state;
+    expect((await board.callback(new URL(back))).status).toBe(303);
+    fetched.mockRestore();
+    const reopened = projects(db);
+    expect(reopened.login()).toBe("pluribus-factory[bot]");
+    expect(reopened.webhookSecret()).toBe(secret);
+    process.env.GITHUB_WEBHOOK_SECRET = "newer secret";
+    expect(reopened.webhookSecret()).toBe("newer secret");
+    delete process.env.GITHUB_WEBHOOK_SECRET;
+  }
 });
 
 test("repository identity survives renames and missing protection always blocks writes", async () => {

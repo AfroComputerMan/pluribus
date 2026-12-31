@@ -39,7 +39,7 @@ test("a transition and its event row survive a restart, and a rejection writes n
     if (!("item" in result)) throw Error(JSON.stringify(result));
     item = result.item;
   }
-  expect(store.apply(item, move("ready"), policy)).toHaveProperty("rejected");
+  expect(store.apply(item, move("spec"), policy)).toHaveProperty("rejected");
   db.close();
 
   const reopened = open("restart");
@@ -67,6 +67,18 @@ test("when two callers start from the same version, one wins and the other write
   expect(b.apply(seen, wait, policy)).toEqual({ conflict: true });
   expect(history(second)).toHaveLength(1);
   expect(b.open()).toMatchObject([{ stage: "ready", version: 2, waitingOnYou: false }]);
+});
+
+test("a change is reported after its transaction, so what the listener does cannot undo it", async () => {
+  const db = new Database();
+  const during: boolean[] = [];
+  const store = workItems(db, () => during.push(db.inTransaction));
+  db.transaction(() => {
+    const item = store.add({ title: "Fix totals", kind: "fix", issue });
+    store.apply(item, move("ready"), policy);
+  })();
+  await Bun.sleep(0);
+  expect(during).toEqual([false, false]);
 });
 
 test("one item per issue, and any number of requests without one", () => {

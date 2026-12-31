@@ -47,17 +47,18 @@ test("each stage accepts only its own events and gives a reason for every other 
     merge: { type: "merge", pr, by: { kind: "system", name: "merge gate" } },
     wait: { type: "wait", by: agent },
     resume: { type: "resume", by: human },
+    reopen: { type: "reopen", by: human },
   };
   const accepted: Record<WorkItem["stage"], string[]> = {
     inbox: ["ready", "cancelled", "wait", "resume"],
-    ready: ["triage", "building", "cancelled", "wait", "resume"],
+    ready: ["inbox", "triage", "building", "cancelled", "wait", "resume"],
     triage: ["ready", "spec", "building", "cancelled", "wait", "resume"],
-    spec: ["triage", "building", "cancelled", "approve", "wait", "resume"],
+    spec: ["ready", "triage", "building", "cancelled", "approve", "wait", "resume"],
     building: ["ready", "ci-wait", "review", "cancelled", "merge", "wait", "resume"],
-    "ci-wait": ["building", "review", "cancelled", "merge", "wait", "resume"],
-    review: ["building", "ci-wait", "cancelled", "merge", "wait", "resume"],
-    done: [],
-    cancelled: [],
+    "ci-wait": ["ready", "building", "review", "cancelled", "merge", "wait", "resume"],
+    review: ["ready", "building", "ci-wait", "cancelled", "merge", "wait", "resume"],
+    done: ["reopen"],
+    cancelled: ["reopen"],
   };
   for (const stage of workItemStages) {
     const passed = Object.entries(events).filter(([, event]) => {
@@ -91,6 +92,14 @@ test("done needs the merged PR and keeps it, and an event without its author is 
     });
   const unnamed: WorkItemEvent = { type: "approve-spec", by: { kind: "human", name: " " } };
   expect(transition(item({ stage: "spec" }), unnamed, policy)).toHaveProperty("rejected");
+});
+
+test("reopening a finished item starts it over in the inbox", () => {
+  const finished = { specApprovedBy: "Sam", pr, title: "Export receipts" };
+  for (const stage of ["done", "cancelled"] as const)
+    expect(accept(item({ stage, ...finished }), { type: "reopen", by: human })).toEqual(
+      item({ stage: "inbox" }),
+    );
 });
 
 test("waiting on you stays through a move, and ends on resume, done and cancelled", () => {

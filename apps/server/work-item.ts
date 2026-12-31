@@ -8,21 +8,23 @@ export type WorkItemEvent = { by: AuthenticatedActor } & (
   | { type: "merge"; pr: string }
   | { type: "wait" }
   | { type: "resume" }
+  | { type: "reopen" }
 );
 export type Policy = { specRequiredFor: string[] };
 
-const moves: Record<Stage, Stage[]> = {
+export const moves: Record<Stage, Stage[]> = {
   inbox: ["ready", "cancelled"],
-  ready: ["triage", "building", "cancelled"],
+  ready: ["inbox", "triage", "building", "cancelled"],
   triage: ["ready", "spec", "building", "cancelled"],
-  spec: ["triage", "building", "cancelled"],
+  spec: ["ready", "triage", "building", "cancelled"],
   building: ["ready", "ci-wait", "review", "cancelled"],
-  "ci-wait": ["building", "review", "cancelled"],
-  review: ["building", "ci-wait", "cancelled"],
+  "ci-wait": ["ready", "building", "review", "cancelled"],
+  review: ["ready", "building", "ci-wait", "cancelled"],
   done: [],
   cancelled: [],
 };
-const mergeable: Stage[] = ["building", "ci-wait", "review"];
+export const finished = (stage: Stage) => !moves[stage].length;
+export const mergeable: Stage[] = ["building", "ci-wait", "review"];
 
 export function transition(
   item: WorkItem,
@@ -31,7 +33,8 @@ export function transition(
 ): { item: WorkItem } | { rejected: string } {
   const { stage, kind } = item;
   if (!event.by.name.trim()) return { rejected: "Every change names who made it" };
-  if (!moves[stage].length) return { rejected: `The item is ${stage}, which is final` };
+  if (finished(stage) !== (event.type === "reopen"))
+    return { rejected: `An item in ${stage} is ${finished(stage) ? "finished" : "still open"}` };
   switch (event.type) {
     case "move": {
       const { to } = event;
@@ -63,5 +66,9 @@ export function transition(
       return { item: { ...item, waitingOnYou: true } };
     case "resume":
       return { item: { ...item, waitingOnYou: false } };
+    case "reopen":
+      return {
+        item: { ...item, stage: "inbox", specApprovedBy: null, pr: null, waitingOnYou: false },
+      };
   }
 }
