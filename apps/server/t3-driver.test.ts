@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunEvent, RunRequest } from "./driver";
@@ -36,7 +36,7 @@ type Thread = {
   pendingBackgroundTasks?: unknown[];
   branch: string | null;
   worktreePath: string | null;
-  messages: { role: string; runId: string; text: string }[];
+  messages: { role: string; text: string }[];
 };
 type Answer = { code: number; out: string; err: string };
 const says = (value: unknown): Answer => ({ code: 0, out: JSON.stringify(value), err: "" });
@@ -74,7 +74,7 @@ function setup() {
         activeRunId: "run:1",
         branch,
         worktreePath,
-        messages: [{ role: "user", runId: "run:1", text: input }],
+        messages: [{ role: "user", text: input }],
       });
       return says({ threadId });
     }
@@ -82,8 +82,9 @@ function setup() {
     const id = args.find((arg) => arg.startsWith("mcp:"));
     const thread = threads.find(({ threadId }) => threadId === id);
     if (!thread) return fails(`Thread ${id} is no longer available. Thread ids belong to one env`);
-    if (verb === "thread send") thread.messages.push({ role: "user", runId: "run:2", text: input });
+    if (verb === "thread send") thread.messages.push({ role: "user", text: input });
     const { messages, ...state } = thread;
+    if (t3.hideWorktrees) state.worktreePath = null;
     return says({ thread: state, messages: flag("--messages") === "0" ? [] : messages });
   }
 
@@ -95,6 +96,7 @@ function setup() {
     pauses,
     onCall: (_args: string[]): Answer | void => {},
     onPause: () => {},
+    hideWorktrees: false,
     launches: () => calls.filter(({ args }) => args.join(" ").startsWith("thread start")).length,
     open(options: Parameters<typeof t3Driver>[2] = {}) {
       const db = new Database(join(dir, "factory.sqlite"));
@@ -137,9 +139,12 @@ test("a run is found again after a restart instead of being started twice", asyn
   const run = await before.start(request);
   before.db.close();
 
+  expect(t3.launches()).toBe(1);
+
+  t3.calls.length = 0;
   const after = t3.open();
   expect(await after.start(request)).toEqual(run);
-  expect(t3.launches()).toBe(1);
+  expect(t3.calls).toEqual([]);
   expect(await after.status(run)).toBe("running");
   expect(run).toMatchObject({
     item: 7,
@@ -150,4 +155,355 @@ test("a run is found again after a restart instead of being started twice", asyn
     worktree: join(t3.worktrees, "mcp-1"),
     ended: null,
   });
+});
+
+test("a crash at any step leaves one thread once the item is asked for again", async () => {
+  for (const when of ["before", "after"]) {
+    for (let step = 1; ; step++) {
+      const t3 = setup();
+      const first = t3.open();
+      t3.onCall = (args) => {
+        if (t3.calls.length < step) return;
+        if (when === "after" && t3.calls.length === step) t3.answer(args, t3.calls.at(-1)!.input);
+        throw Error("The server stopped");
+      };
+      const crashed = await first.start(request).then(
+        () => false,
+        () => true,
+      );
+      const done = t3.calls.length < step;
+      first.db.close();
+      t3.onCall = () => {};
+      const second = t3.open();
+      const run = await second.start(request);
+      expect(t3.threads.map(({ threadId }) => threadId)).toEqual([run.thread]);
+      expect(t3.threads[0]!.messages[0]!.text).toBe(request.prompt);
+      expect(await second.status(run)).toBe("running");
+      expect((await second.start(request)).worktree).toBe(t3.threads[0]!.worktreePath);
+      if (done) {
+        expect(crashed).toBe(false);
+        expect(step).toBeGreaterThan(3);
+        break;
+      }
+    }
+  }
+});
+
+test("starts at the same time launch each item once, and a failed one holds up nobody", async () => {
+  const t3 = setup();
+  const driver = t3.open();
+  const bad = driver.start({ ...request, workItem: { id: 1, title: "Bad" }, repo: "../shop" });
+  const same = [driver.start(request), driver.start(request)];
+  const other = driver.start({ ...request, workItem: { id: 8, title: "Fix totals" } });
+  await expect(bad).rejects.toThrow("Invalid GitHub repository");
+  const [a, b] = await Promise.all(same);
+  expect(a).toEqual(b!);
+  expect((await other).branch).toBe("plu/8-fix-totals");
+  expect(t3.launches()).toBe(2);
+});
+
+test("an item with a run by another agent is refused", async () => {
+  const driver = setup().open();
+  await driver.start(request);
+  const reviewer = { ...request.agent, name: "reviewer" };
+  await expect(driver.start({ ...request, agent: reviewer })).rejects.toThrow("a run by engineer");
+});
+
+test("a run without a thread takes over only its own thread, and waits when T3 is unsure", async () => {
+  const t3 = setup();
+  const driver = t3.open();
+  t3.onCall = (args) => (args[1] === "start" ? fails("The server is restarting") : undefined);
+  await expect(driver.start(request)).rejects.toThrow("restarting");
+  await driver.start(request).catch(() => {});
+  const launches = t3.launches();
+
+  t3.onCall = (args) => (args[1] === "list" ? fails("Could not reach the server") : undefined);
+  await expect(driver.start(request)).rejects.toThrow("Could not reach");
+  expect(t3.launches()).toBe(launches);
+
+  const thread = { activeRunId: "run:1", worktreePath: null, messages: [], status: "preparing" };
+  const mine = { ...thread, title: "plu/7 Fix totals", createdAt: "9999" };
+  t3.threads.push(
+    { ...mine, threadId: "mcp:old", branch: "plu/7-fix-totals", createdAt: "2026-01-01" },
+    { ...mine, threadId: "mcp:item-70", branch: "plu/7-fix-totals", title: "plu/70 Fix totals" },
+    { ...mine, threadId: "mcp:other", branch: "main" },
+    { ...mine, threadId: "mcp:unsure", branch: null },
+  );
+  t3.onCall = () => {};
+  await expect(driver.start(request)).rejects.toThrow("still preparing");
+  expect(t3.launches()).toBe(launches);
+
+  t3.threads.pop();
+  expect((await driver.start(request)).thread).toBe("mcp:4");
+});
+
+test("T3's thread states read as running or settled, and anything unclear is an error", async () => {
+  const t3 = setup();
+  const driver = t3.open();
+  const run = await driver.start(request);
+  const thread = t3.threads[0]!;
+  const read = (status: string, rest: Partial<Thread> = {}) => {
+    Object.assign(thread, { activeRunId: null, pendingBackgroundTasks: undefined, status }, rest);
+    return driver.status(run);
+  };
+  for (const status of ["preparing", "queued", "starting", "running", "waiting"])
+    expect(await read(status)).toBe("running");
+  for (const status of ["idle", "failed", "completed", "cancelled", "interrupted", "rolled_back"])
+    expect(await read(status)).toBe("settled");
+  expect(await read("completed", { activeRunId: "run:2" })).toBe("running");
+  expect(await read("completed", { pendingBackgroundTasks: [{}] })).toBe("running");
+  expect(await read("completed", { pendingBackgroundTasks: [] })).toBe("settled");
+
+  await expect(read("hibernating")).rejects.toThrow("does not know");
+  await expect(read("completed", { activeRunId: undefined })).rejects.toThrow("does not know");
+  for (const answer of [
+    { code: 0, out: "", err: "" },
+    { code: 0, out: "{}", err: "" },
+    fails("No running T3 Code server"),
+    fails("Model small is no longer available"),
+    fails(""),
+  ]) {
+    t3.onCall = () => answer;
+    await expect(driver.status(run)).rejects.toThrow();
+  }
+  t3.onCall = () => {
+    throw Error("t3 was stopped before it answered");
+  };
+  await expect(driver.status(run)).rejects.toThrow("stopped before");
+  t3.onCall = () => {};
+  expect(await read("completed")).toBe("settled");
+  expect(logs().map(({ event }) => event)).toEqual(["driver.start"]);
+});
+
+test("a run whose thread is gone is dead, is logged once and makes room for a new one", async () => {
+  const t3 = setup();
+  const driver = t3.open();
+  const run = await driver.start(request);
+  t3.threads.length = 0;
+  expect(await driver.status(run)).toBe("dead");
+  expect(await driver.status(run)).toBe("dead");
+  expect(logs()).toMatchObject([
+    { event: "driver.start", run: run.id, item: 7, driver: "t3", harness: "claude" },
+    { event: "driver.dead", run: run.id, cause: "thread gone" },
+  ]);
+  expect(JSON.stringify(logs())).not.toMatch(/totals|worktrees|repos/);
+  git(join(t3.dir, "repos/orchard/shop"), "worktree", "remove", run.worktree!);
+  git(join(t3.dir, "repos/orchard/shop"), "branch", "-D", run.branch);
+  expect((await driver.start(request)).id).toBe(run.id + 1);
+});
+
+test("each harness starts on its own T3 provider, with the prompt on stdin only", async () => {
+  const auth = { source: "subscription" as const };
+  const start = async (harness: RunRequest["agent"]["harness"], providers?: string) => {
+    const t3 = setup();
+    await t3.open({ providers }).start({ ...request, agent: { name: "engineer", harness } });
+    const call = t3.calls.find(({ args }) => args[1] === "start")!;
+    expect(call.input).toBe(request.prompt);
+    expect(JSON.stringify(t3.calls.map(({ args }) => args))).not.toContain(request.prompt);
+    const project = join(t3.dir, "repos/orchard/shop");
+    expect(call.args.slice(-3)).toEqual(["--json", project, "-"]);
+    return call.args.slice(0, -3);
+  };
+  const common = ["thread", "start", "--title", "plu/7 Fix totals", "--branch", "plu/7-fix-totals"];
+  common.push("--worktree", "origin/dev");
+  expect(await start({ type: "claude", model: "small", reasoningLevel: "high", auth })).toEqual([
+    ...common,
+    ...["--provider", "claudeAgent", "--model", "small", "--option", "effort=high"],
+  ]);
+  expect(await start({ type: "codex", model: "mini", reasoningLevel: "low", auth })).toEqual([
+    ...common,
+    ...["--provider", "codex", "--model", "mini", "--option", "reasoningEffort=low"],
+  ]);
+  const named = "claude=work, omp=local";
+  expect(await start({ type: "claude", model: "small", auth }, named)).toEqual([
+    ...common,
+    ...["--provider", "work", "--model", "small"],
+  ]);
+  expect(await start({ type: "omp", model: "tiny", reasoningLevel: "low", auth }, named)).toEqual([
+    ...common,
+    ...["--provider", "local", "--model", "tiny", "--option", "thinking=low"],
+  ]);
+});
+
+test("a start that cannot run as defined is refused before T3 is asked anything", async () => {
+  const t3 = setup();
+  const good = request.agent.harness;
+  const refused = (change: object, options = {}) =>
+    t3
+      .open(options)
+      .start({ ...request, agent: { name: "engineer", harness: { ...good, ...change } } });
+  await expect(refused({ type: "omp" })).rejects.toThrow("harness.type omp");
+  await expect(refused({ type: undefined })).rejects.toThrow("harness.type");
+  await expect(refused({ model: undefined })).rejects.toThrow("harness.model");
+  await expect(refused({ auth: undefined })).rejects.toThrow("harness.auth.source");
+  for (const source of ["apiKeySecret", "local"])
+    await expect(refused({ auth: { source } })).rejects.toThrow("harness.auth.source");
+  for (const shared of ["repos", "worktrees"]) {
+    const fsType = async (path: string) => (path.endsWith(shared) ? 0x65735546 : 0);
+    mkdirSync(join(t3.dir, shared), { recursive: true });
+    await expect(refused({}, { fsType })).rejects.toThrow(join(t3.dir, shared) + " is on a FUSE");
+  }
+  await expect(t3.open().start({ ...request, repo: "orchard/../shop" })).rejects.toThrow("Invalid");
+  expect(t3.calls).toEqual([]);
+  expect(readdirSync(join(t3.dir, "repos"))).toEqual([]);
+});
+
+test("nothing starts when T3 does not take the clone as a project", async () => {
+  const t3 = setup();
+  t3.onCall = (args) => (args[0] === "project" ? fails("Could not reach the server") : undefined);
+  await expect(t3.open().start(request)).rejects.toThrow("Could not reach");
+  expect(t3.launches()).toBe(0);
+});
+
+test("one clone serves a repository however its name is written, and is fetched each time", async () => {
+  const t3 = setup();
+  const driver = t3.open();
+  const missing = { ...request, repo: "orchard/none" };
+  await expect(driver.start(missing)).rejects.toThrow("does not exist");
+  expect(readdirSync(join(t3.dir, "repos"))).toEqual(["orchard"]);
+  expect(readdirSync(join(t3.dir, "repos/orchard"))).toEqual([]);
+
+  await driver.start(request);
+  git(join(root, "seed"), "commit", "-q", "--allow-empty", "-m", "newer");
+  git(join(root, "seed"), "push", "-q", "origin", "HEAD:dev");
+  const next = { ...request, workItem: { id: 8, title: "Next" }, repo: "Orchard/Shop" };
+  const { worktree } = await driver.start(next);
+  expect(git(worktree!, "log", "-1", "--format=%s")).toBe("newer");
+  expect(readdirSync(join(t3.dir, "repos/orchard"))).toEqual(["shop"]);
+  expect(readdirSync(join(t3.dir, "repos"))).toEqual(["orchard"]);
+});
+
+test("a worktree T3 names late is waited for, and picked up later when it takes too long", async () => {
+  const t3 = setup();
+  const driver = t3.open();
+  t3.hideWorktrees = true;
+  t3.onPause = () => void (t3.hideWorktrees = t3.pauses.length < 3);
+  expect((await driver.start(request)).worktree).toBe(join(t3.worktrees, "mcp-1"));
+
+  t3.pauses.length = 0;
+  t3.hideWorktrees = true;
+  t3.onPause = () => {};
+  const next = { ...request, workItem: { id: 8, title: "Next" } };
+  const run = await driver.start(next);
+  expect(run.worktree).toBeNull();
+  expect(t3.pauses.reduce((total, ms) => total + ms)).toBeLessThanOrEqual(30000);
+  t3.hideWorktrees = false;
+  await driver.status(run);
+  expect((await driver.start(next)).worktree).toBe(join(t3.worktrees, "mcp-2"));
+
+  t3.onCall = (args) => (args[1] === "show" ? fails("Could not reach the server") : undefined);
+  const last = await driver.start({ ...request, workItem: { id: 9, title: "Last" } });
+  expect(last).toMatchObject({ thread: "mcp:3", worktree: null });
+});
+
+test("a message goes over stdin, and only a locked database is tried again", async () => {
+  const t3 = setup();
+  const driver = t3.open();
+  const run = await driver.start(request);
+  t3.calls.length = 0;
+  const locked = fails("SQLiteError: database is locked");
+  t3.onCall = () => (t3.calls.length < 3 ? locked : undefined);
+  await driver.send(run, "Also fix the tax");
+  expect(t3.threads[0]!.messages.at(-1)).toMatchObject({ role: "user", text: "Also fix the tax" });
+  const call = { args: ["thread", "send", "mcp:1", "-"], input: "Also fix the tax" };
+  expect(t3.calls).toEqual([call, call, call]);
+  expect(t3.pauses).toEqual([2000, 2000]);
+
+  t3.calls.length = 0;
+  t3.onCall = () => locked;
+  await expect(driver.send(run, "Hello")).rejects.toThrow("database is locked");
+  expect(t3.calls).toHaveLength(5);
+  t3.calls.length = 0;
+  t3.onCall = () => fails("Thread mcp:1 is waiting on 2 questions.");
+  await expect(driver.send(run, "Hello")).rejects.toThrow("waiting on 2 questions");
+  expect(t3.calls).toHaveLength(1);
+});
+
+test("stop is announced as missing and refused with a reason", async () => {
+  const driver = setup().open();
+  const run = await driver.start(request);
+  expect(driver.capabilities.stop).toBe(false);
+  await expect(driver.stop(run)).rejects.toThrow("Stop the thread in T3 Code");
+});
+
+test("events bring each finished message once, in order, until the run settles", async () => {
+  const t3 = setup();
+  const driver = t3.open();
+  const run = await driver.start(request);
+  const thread = t3.threads[0]!;
+  const say = (text: string, role = "assistant") => thread.messages.push({ role, text });
+  const steps = [
+    () => say("Look"),
+    () => void (thread.messages.at(-1)!.text = "Looking at the totals"),
+    () => (say("Found it"), say("Fixing")),
+    () => {},
+    () => (say("Go on", "user"), (thread.activeRunId = "run:2"), say("Going")),
+    () => Object.assign(thread, { status: "waiting", activeRunId: null }),
+    () => Object.assign(thread, { status: "running", activeRunId: "run:3" }),
+    () => Object.assign(thread, { status: "completed", activeRunId: null }),
+  ];
+  t3.pauses.length = 0;
+  t3.onPause = () => void steps.shift()!();
+  const seen: RunEvent[] = [];
+  for await (const event of driver.events(run)) seen.push(event);
+  const assistant = (text: string) => ({ type: "message", role: "assistant", text });
+  expect(seen as object[]).toEqual([
+    { type: "message", role: "user", text: request.prompt },
+    { type: "status", status: "running" },
+    assistant("Looking at the totals"),
+    assistant("Found it"),
+    assistant("Fixing"),
+    { type: "message", role: "user", text: "Go on" },
+    assistant("Going"),
+    { type: "status", status: "settled" },
+  ]);
+  expect(Math.min(...t3.pauses)).toBeGreaterThanOrEqual(3000);
+
+  t3.threads.length = 0;
+  const rest = [];
+  for await (const event of driver.events(run)) rest.push(event);
+  expect(rest).toEqual([{ type: "status", status: "dead" }]);
+});
+
+test("a reader that leaves while T3 is quiet stops the reads at once", async () => {
+  const t3 = setup();
+  const driver = t3.open({ pause: undefined });
+  const events = driver.events(await driver.start(request));
+  await events.next();
+  await events.next();
+  const waiting = events.next();
+  await Bun.sleep(20);
+  const reads = t3.calls.length;
+  const from = performance.now();
+  await events.return!();
+  expect(await waiting).toEqual({ done: true, value: undefined });
+  expect(performance.now() - from).toBeLessThan(1000);
+  expect(t3.calls).toHaveLength(reads);
+});
+
+test("a worktree goes only when its run is over and nothing in it would be lost", async () => {
+  const t3 = setup();
+  const driver = t3.open();
+  const run = await driver.start(request);
+  const path = run.worktree!;
+  expect(await driver.remove(run)).toContain("still running");
+  Object.assign(t3.threads[0]!, { status: "completed", activeRunId: null });
+
+  await Bun.write(join(path, "notes.txt"), "draft");
+  expect(await driver.remove(run)).toContain("not committed");
+  git(path, "add", "notes.txt");
+  expect(await driver.remove(run)).toContain("not committed");
+  git(path, "commit", "-q", "-m", "notes");
+  expect(await driver.remove(run)).toContain("never pushed");
+  expect(existsSync(join(path, "notes.txt"))).toBe(true);
+  git(path, "push", "-q", "origin", "HEAD");
+  git(path, "worktree", "lock", path);
+  expect(await driver.remove(run)).toContain("locked");
+  expect((await driver.start(request)).ended).toBeNull();
+
+  git(path, "worktree", "unlock", path);
+  expect(await driver.remove(run)).toBeUndefined();
+  expect(existsSync(path)).toBe(false);
+  expect(driver.db.query("SELECT ended FROM work_item_runs").get()).not.toEqual({ ended: null });
+  expect(await driver.remove(run)).toBeUndefined();
 });

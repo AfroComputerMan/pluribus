@@ -7,6 +7,9 @@ export function workItemRuns(db: Database) {
   db.run(
     "CREATE TABLE IF NOT EXISTS work_item_runs(id INTEGER PRIMARY KEY,item INTEGER,driver TEXT,agent TEXT,branch TEXT,thread TEXT,worktree TEXT,started TEXT,ended TEXT)",
   );
+  db.run(
+    "CREATE UNIQUE INDEX IF NOT EXISTS one_open_run ON work_item_runs(item) WHERE ended IS NULL",
+  );
   const get = (id: number) =>
     db.query<Row, [number]>("SELECT * FROM work_item_runs WHERE id=?").get(id)!;
   return {

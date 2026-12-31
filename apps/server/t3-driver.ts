@@ -18,7 +18,7 @@ type Thread = {
   branch: string | null;
   worktreePath: string | null;
 };
-type Message = { role: string; runId: string | null; text: string };
+type Message = { role: string; text: string };
 type Listed = { threadId: string; title: string; createdAt: string };
 
 const sleep = (ms: number, signal?: AbortSignal) =>
@@ -50,7 +50,7 @@ export function t3Driver(
     fsType = readType,
     remote = "https://github.com/",
   } = {},
-) {
+): Driver & { remove(run: RunRef): Promise<string | undefined> } {
   const runs = workItemRuns(db);
   const repos = join(data, "repos");
 
@@ -84,8 +84,7 @@ export function t3Driver(
       throw Error("T3 answered with a thread state this driver does not know");
     if (worktreePath) runs.placed(ref.id, worktreePath);
     const busy = live.includes(status) || activeRunId || pendingBackgroundTasks?.length;
-    const last = answer.messages.at(-1);
-    const unfinished = activeRunId && last?.role === "assistant" && last.runId === activeRunId;
+    const unfinished = activeRunId && answer.messages.at(-1)?.role === "assistant";
     return {
       status: busy ? ("running" as const) : ("settled" as const),
       messages: unfinished ? answer.messages.slice(0, -1) : answer.messages,
@@ -104,7 +103,7 @@ export function t3Driver(
 
   async function launch({ workItem, agent, repo, base, prompt }: RunRequest) {
     const { id: item, title } = workItem;
-    let row = null as Row | null;
+    let row = runs.open(item);
     if (!row?.thread) {
       const flags = modelFlags(agent.harness, providers);
       await refuseFuse(repos, fsType);
@@ -117,16 +116,8 @@ export function t3Driver(
       if (!row || !thread) {
         if (row) runs.end(row.id);
         row = runs.add({ item, driver: "t3", agent: agent.name, branch: branchName(workItem) });
-        const place = ["--worktree", "origin/" + base, "--branch", row.branch];
-        const args = [
-          "--title",
-          `plu/${item} ${title}`,
-          ...place,
-          ...flags,
-          "--json",
-          project,
-          "-",
-        ];
+        const name = ["--title", `plu/${item} ${title}`, "--branch", row.branch];
+        const args = [...name, "--worktree", "origin/" + base, ...flags, "--json", project, "-"];
         thread = JSON.parse(await t3(["thread", "start", ...args], prompt)).threadId;
         if (typeof thread !== "string") throw Error("T3 did not name the thread it started");
       }
@@ -198,5 +189,5 @@ export function t3Driver(
       if (!kept) runs.end(ref.id);
       return kept;
     },
-  } satisfies Driver & { remove(run: RunRef): Promise<string | undefined> };
+  };
 }
