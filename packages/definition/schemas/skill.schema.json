@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "skills/<name>/SKILL.md frontmatter",
+  "description": "YAML frontmatter of a skill. Agent tools read this file themselves and define keys of their own, so unknown keys are allowed.",
+  "type": "object",
+  "required": [
+    "name",
+    "description"
+  ],
+  "properties": {
+    "name": {
+      "$ref": "common.schema.json#/$defs/nonEmptyString"
+    },
+    "description": {
+      "$ref": "common.schema.json#/$defs/nonEmptyString"
+    }
+  }
+}

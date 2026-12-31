@@ -1,0 +1,6 @@
+specRequiredFor: [feature]
+mergeInto: dev
+humanOnlyBranches: [main]
+hardStops: [secrets, data deletion, auth, licensing, spend]
+assumptionCap: 3
+stages: [inbox, ready, triage, spec, building, ci-wait, review, done, cancelled]

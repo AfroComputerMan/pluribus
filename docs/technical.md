@@ -8,6 +8,51 @@ The GitHub adapter reads the configured checkout and any repositories added from
 
 [ADR 0008](adr/0008-installable-factory-client.md) governs this release.
 
+## Factory definition files
+
+[`packages/definition`](../packages/definition/index.ts) reads a factory's definition from `<repo>/.factory`, or from `<repo>` itself. It takes the place of the `packages/factory-schema` proposed below. The files follow the [Open Factory Spec 0.2.0](https://github.com/warpdotdev/open-factory-spec), extended with sign-in values, `policy.yaml` and `skills/<name>/SKILL.md`.
+
+```sh
+bun packages/definition/bin/validate.ts <repo>
+```
+
+exits 0 when every file is valid. Otherwise it exits 1 and prints one line per problem: the file, a JSON pointer, a message, and the line when it can be found. It never prints a file's own text, so it is safe in a public CI log. Even a key can be a misplaced value, as in `env: {TOKEN=abc}`. So the pointer holds only list positions and keys the schemas define, and stops before a key the author chose. A key that comes in through a YAML merge, or that is itself a list or a map, has no line.
+
+`loadConfig` returns the typed `FactoryConfig` or the same list of errors. A resource is named by its path. `FactoryConfig` holds prompts, server addresses and secret names, so it stays on the server. The web app gets the `Definition` from `loadDefinition`, which has none of them.
+
+**Sign-in.** `harness.type` is `omp`, `claude` or `codex`. `harness.auth.source` is `subscription`, `apiKeySecret` or `local`. Only `apiKeySecret` takes a `secretName`, and it needs one. This holds in `workerDefaults`, on a worker and on an automation:
+
+```yaml
+harness:
+  type: claude
+  auth:
+    source: subscription
+```
+
+**Inheritance.** Settings resolve from `workerDefaults` to the worker to the automation that targets it, or the foreman when it names no worker.
+
+- `secrets`, `mcpServers` and a worker's `hooks` replace the inherited value, also when empty. The hooks in `factory.yaml` are always added at the end.
+- `harness` merges field by field, so a new `type` keeps the inherited `model` and `auth` unless it sets its own. `auth: null` and `reasoningLevel: null` clear. `null` on any other field inherits, but `harness: {type: null}` or `{model: null}` alone is an error because it sets nothing.
+- `model` replaces an inherited `harness`, and `harness` replaces an inherited `model`.
+- An automation's `requiredRepos` are added to its worker's.
+- `secrets` and `mcpServers` at the top of `factory.yaml` are not inherited.
+- An automation with a `stage` has no settings of its own. Nor has one whose `worker` is not a local worker, which is not an error.
+
+Scorers, runners and webhooks come back as written, so `scorerDefaults` is not applied to a scorer. Shared components (`extends`, `imports/`, `settings/`) are validated and never resolved. Skills inside a worker's folder are not read.
+
+**Policy.** `policy.yaml` is optional. When it is there, all six fields are required, so a forgotten gate is an error:
+
+```yaml
+specRequiredFor: [feature]
+mergeInto: dev
+humanOnlyBranches: [main]
+hardStops: [secrets, data deletion, auth, licensing, spend]
+assumptionCap: 3
+stages: [inbox, ready, triage, spec, building, ci-wait, review, done, cancelled]
+```
+
+`stages` lists all nine names, each once, in the order the board shows them. Nothing enforces the policy yet.
+
 ## Historical proposal, November 2026
 
 The remainder of this page preserves the earlier engine proposal for reference. Its tickets, planned interfaces and deployment assumptions do not describe this release.

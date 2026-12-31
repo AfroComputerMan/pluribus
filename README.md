@@ -117,6 +117,8 @@ quote the transcript exactly for each scorer. Check that sharing the run is
 appropriate before grading.
 
 Run `bun test apps packages` and `bun run tsc -p apps` for the web release.
+Run `bun packages/definition/bin/validate.ts <repo>` to check a project's
+[definition files](docs/technical.md#factory-definition-files).
 For the browser check, run `bunx playwright install chromium --only-shell`
 once or set `CHROMIUM_PATH` to an existing Chromium executable. Then run
 `bun tests/factory-browser.ts`. It pairs both modes with isolated sample data,
@@ -131,7 +133,7 @@ marked *Legacy* belong to the Tauri desktop app, which stays until PLU-133.
 |------|--------------|
 | `apps/server/` | Bun server: owns SQLite, reads GitHub and T3 Code, answers the web app over one WebSocket |
 | `apps/web/` | Installable React web app for phone and desktop |
-| `packages/definition/` | Loader and JSON Schemas for factory definition files, and the Orchard sample |
+| `packages/definition/` | Loader, JSON Schemas and validate command for factory definition files, and the Orchard sample |
 | `packages/protocol/` | Zod schemas for the messages between server and web app |
 | `bin/pluribus` | Launcher for the combined, server and client modes |
 | `deploy/` | systemd unit and restart script for [hosting](docs/hosting.md) |

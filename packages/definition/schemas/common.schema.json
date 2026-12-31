@@ -382,14 +382,15 @@
         "source": {
           "type": "string",
           "enum": [
-            "secret",
-            "environment"
+            "subscription",
+            "apiKeySecret",
+            "local"
           ],
-          "description": "Where harness credentials are sourced from: secret (a named managed secret) or environment (ambient runtime environment variables)."
+          "description": "How the agent signs in: subscription (the harness's own signed-in plan), apiKeySecret (an API key held in a named secret) or local (a local model that needs no account)."
         },
         "secretName": {
           "$ref": "#/$defs/secretName",
-          "description": "Required when source is secret; disallowed when source is environment."
+          "description": "Required when source is apiKeySecret; disallowed otherwise."
         }
       },
       "if": {
@@ -407,7 +408,7 @@
               ],
               "properties": {
                 "source": {
-                  "const": "secret"
+                  "const": "apiKeySecret"
                 }
               }
             },
@@ -424,15 +425,16 @@
               ],
               "properties": {
                 "source": {
-                  "const": "environment"
+                  "enum": [
+                    "subscription",
+                    "local"
+                  ]
                 }
               }
             },
             "then": {
-              "not": {
-                "required": [
-                  "secretName"
-                ]
+              "properties": {
+                "secretName": false
               }
             }
           }
@@ -448,13 +450,11 @@
       },
       "properties": {
         "type": {
-          "$ref": "#/$defs/nullableNonEmptyString",
-          "examples": [
-            "oz",
-            "claude-code",
+          "enum": [
+            "omp",
+            "claude",
             "codex",
-            "gemini",
-            "pi"
+            null
           ],
           "description": "Harness identifier, or null to inherit."
         },
@@ -478,8 +478,7 @@
         },
         {
           "required": [
-            "type",
-            "model"
+            "type"
           ],
           "properties": {
             "type": {
@@ -494,7 +493,7 @@
           }
         }
       ],
-      "description": "Factory-level harness default. Both type and model are required."
+      "description": "Factory-level harness default. type is required; without a model the harness uses its own default."
     },
     "harnessOverride": {
       "allOf": [
